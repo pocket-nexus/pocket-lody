@@ -60,7 +60,7 @@ export function Composer(props: { app: AppState; sessionId: string; handle?: (ha
     setTrigger(null);
   };
 
-  const send = () => {
+  const send = (steer = false) => {
     if (!editor || sending()) return;
     const value = editor.model.value();
     const text = value.text.trim();
@@ -69,7 +69,7 @@ export function Composer(props: { app: AppState; sessionId: string; handle?: (ha
     const lead = value.text.length - value.text.trimStart().length;
     setSending(true);
     void app.store
-      .send({ session: props.sessionId, text, mentions: value.tokens.map((token) => ({ start: token.start - lead, end: token.end - lead, kind: token.kind as MentionRow["kind"], id: token.id })) })
+      .send({ session: props.sessionId, text, mentions: value.tokens.map((token) => ({ start: token.start - lead, end: token.end - lead, kind: token.kind as MentionRow["kind"], id: token.id })), ...(steer ? { steer: true } : {}) })
       .then((result) => {
         setSending(false);
         if (!result.ok) return app.say(result.error ?? "The message was not sent.", true);
@@ -139,7 +139,7 @@ export function Composer(props: { app: AppState; sessionId: string; handle?: (ha
           initial={app.drafts.get(props.sessionId)}
           onChange={changed}
           onTyping={setTyping}
-          onSubmit={send}
+          onSubmit={() => send(false)}
           interceptKey={interceptKey}
           handle={(handle) => {
             editor = handle;
@@ -148,7 +148,10 @@ export function Composer(props: { app: AppState; sessionId: string; handle?: (ha
           }}
           name="composer"
         />
-        <Button label={sending() ? "Sending" : busy() ? "Queue" : "Send"} kind="filled" disabled={empty() || sending() || !canSend()} onPress={send} name="composer.send" />
+        <Show when={busy() && !empty() && canSend()}>
+          <Button label="Steer" kind="tinted" tone="accent" disabled={sending()} onPress={() => send(true)} name="composer.steer" />
+        </Show>
+        <Button label={sending() ? "Sending" : busy() ? "Queue" : "Send"} kind="filled" disabled={empty() || sending() || !canSend()} onPress={() => send(false)} name="composer.send" />
       </HStack>
     </VStack>
   ) as UIElement;

@@ -5,7 +5,7 @@
 // the files of `lody export`); every field is read defensively, because a
 // newer CLI may drop or rename one.
 
-import type { AskOption, Item, MachineRow, MentionRow, SendRequest, SessionRow, SessionState, ToolKind, ToolStatus, WorkspaceRow } from "../protocol.ts";
+import type { AskOption, DiffFile, Item, MachineRow, MentionRow, SendRequest, SessionRow, SessionState, ToolKind, ToolStatus, WorkspaceRow } from "../protocol.ts";
 
 type Json = Record<string, unknown>;
 
@@ -487,6 +487,46 @@ const TOOL_KINDS: Record<string, ToolKind> = { read: "read", edit: "edit", write
 const TOOL_STATUS: Record<string, ToolStatus> = { pending: "pending", in_progress: "running", completed: "done", failed: "failed" };
 const OPTION_KINDS: Record<string, AskOption["kind"]> = { allow_once: "allow", allow_always: "allow-always", reject_once: "reject", reject_always: "reject-always" };
 
+const DIFF_LINES_MAX = 60;
+
+/** Compact unified diff from oldText -> newText for a tool call's diff block. */
+function buildDiffFile(path: string, oldText: string, newText: string): DiffFile {
+  const oldLines = oldText ? oldText.replace(/\r\n/g, "\n").split("\n") : [];
+  const newLines = newText ? newText.replace(/\r\n/g, "\n").split("\n") : [];
+  // Strip common prefix and suffix to keep diff calculation O(changed) and compact on handhelds
+  let prefix = 0;
+  while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) prefix++;
+  let suffix = 0;
+  while (
+    suffix < oldLines.length - prefix &&
+    suffix < newLines.length - prefix &&
+    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+  ) {
+    suffix++;
+  }
+  const removedSlice = oldLines.slice(prefix, oldLines.length - suffix);
+  const addedSlice = newLines.slice(prefix, newLines.length - suffix);
+  const added = addedSlice.length;
+  const removed = removedSlice.length;
+  const lines: string[] = [];
+  if (added > 0 || removed > 0) {
+    const ctxBeforeStart = Math.max(0, prefix - 2);
+    const ctxAfterEnd = Math.min(newLines.length, newLines.length - suffix + 2);
+    lines.push(`@@ -${ctxBeforeStart + 1},${oldLines.length - suffix - ctxBeforeStart + Math.min(2, suffix)} +${ctxBeforeStart + 1},${ctxAfterEnd - ctxBeforeStart} @@`);
+    for (let i = ctxBeforeStart; i < prefix && lines.length < DIFF_LINES_MAX; i++) lines.push(` ${oldLines[i]}`);
+    for (const line of removedSlice) {
+      if (lines.length >= DIFF_LINES_MAX) break;
+      lines.push(`-${line}`);
+    }
+    for (const line of addedSlice) {
+      if (lines.length >= DIFF_LINES_MAX) break;
+      lines.push(`+${line}`);
+    }
+    for (let i = newLines.length - suffix; i < ctxAfterEnd && lines.length < DIFF_LINES_MAX; i++) lines.push(` ${newLines[i]}`);
+  }
+  return { path, added, removed, ...(lines.length ? { lines } : {}) };
+}
+
 function toolItem(item: Json, base: { id: string; turn: string; at: number }, live: boolean): Item[] {
   const name = string(item.toolName);
   const delegated = name === "Agent" || name === "Task" || /^mcp__lody__lody_session_(create|chat)/.test(name ?? "");
@@ -496,18 +536,38 @@ function toolItem(item: Json, base: { id: string; turn: string; at: number }, li
   if (!live && (status === "pending" || status === "running")) status = "failed";
   let detail: string | undefined;
   let output = "";
+  const diffs: DiffFile[] = [];
   for (const entry of list(item.content)) {
     const block = record(entry);
     if (!block) continue;
     if (block.type === "terminal_command") detail = [string(block.command) ?? "", ...list(block.args).filter((arg): arg is string => typeof arg === "string")].join(" ").trim() || detail;
     else if (block.type === "terminal_output") output += typeof block.output === "string" ? block.output : "";
-    else if (block.type === "content") {
+    else if (block.type === "diff") {
+      const path = string(block.path);
+      if (path) {
+        const oldText = typeof block.oldText === "string" ? block.oldText : "";
+        const newText = typeof block.newText === "string" ? block.newText : "";
+        diffs.push(buildDiffFile(path, oldText, newText));
+        detail ??= path;
+      }
+    } else if (block.type === "content") {
       const inner = record(block.content);
       if (inner?.type === "text" && typeof inner.text === "string") output += `${output ? "\n" : ""}${inner.text}`;
     }
   }
   detail ??= string(record(list(item.locations)[0])?.path);
-  const out: Item[] = [{ ...base, k: "tool", kind, title: oneLine(string(item.title) ?? name ?? "Tool call", 120), status, ...(detail ? { detail: tail(detail, 400) } : {}), ...(output.trim() ? { output: tail(output.trimEnd()) } : {}) }];
+  const out: Item[] = [
+    {
+      ...base,
+      k: "tool",
+      kind,
+      title: oneLine(string(item.title) ?? name ?? "Tool call", 120),
+      status,
+      ...(detail ? { detail: tail(detail, 400) } : {}),
+      ...(output.trim() ? { output: tail(output.trimEnd()) } : {}),
+      ...(diffs.length ? { diff: diffs } : {}),
+    },
+  ];
   const request = record(item.permissionRequest);
   const requestId = string(request?.requestId);
   if (request && requestId) {
@@ -542,22 +602,30 @@ function noticeItem(item: Json, base: { id: string; turn: string; at: number }):
  *  has a `diff`. `busy` says the last turn may still be going. */
 export function mapExportTranscript(json: Json | undefined, context: { userId?: string; userName?: string; ownerId?: string; busy?: boolean } = {}): Item[] {
   const items: Item[] = [];
-  const turns = list(json?.turns).map(record).filter((turn): turn is Json => turn !== undefined && string(turn.turnId) !== undefined);
+  const turns = list(json?.turns).map(record).filter((turn): turn is Json => turn !== undefined && (string(turn.turnId) !== undefined || string(turn.id) !== undefined));
   let userTurn = "";
   turns.forEach((entry, position) => {
-    const turnId = string(entry.turnId)!;
+    const turnId = (string(entry.turnId) ?? string(entry.id))!;
     const at = time(entry.timestamp) ?? 0;
     const parts = list(entry.items).map(record).filter((part): part is Json => part !== undefined);
     const live = context.busy === true && position === turns.length - 1;
     if (entry.role === "user") {
       userTurn = turnId;
-      const text = parts.filter((part) => part.type === "text" && typeof part.text === "string").map((part) => part.text as string).join("\n\n").trim();
+      const partText = parts.filter((part) => part.type === "text" && typeof part.text === "string").map((part) => part.text as string).join("\n\n").trim();
+      const text = partText || (typeof entry.text === "string" ? entry.text.trim() : "") || (typeof entry.content === "string" ? entry.content.trim() : "");
       const attachments = parts.reduce((count, part) => count + (part.type === "image" || part.type === "file" || part.type === "local_attachment" ? 1 : part.type === "image_group" ? list(part.images).length : 0), 0);
       const author = record(entry.author);
-      const authorId = string(author?.userId) ?? (author ? undefined : context.ownerId);
+      const authorId = string(author?.userId) ?? string(entry.userId) ?? (author ? undefined : context.ownerId);
       const mine = (!author || author.kind === "human") && context.userId !== undefined && authorId === context.userId;
       const name = mine ? context.userName : author?.kind === "agent" ? string(author.name) : undefined;
-      if (text || attachments) items.push({ k: "user", id: turnId, turn: turnId, at, text, ...(name ? { author: name } : {}), ...(mine ? { mine: true } : {}), ...(entry.sendStatus === "failed" ? { delivery: "failed" as const } : {}), ...(attachments ? { attachments } : {}) });
+      const delivery = entry.sendStatus === "failed" || entry.status === "failed"
+        ? ("failed" as const)
+        : entry.status === "pending_apply"
+          ? ("sending" as const)
+          : entry.status === "queued"
+            ? ("queued" as const)
+            : undefined;
+      if (text || attachments) items.push({ k: "user", id: turnId, turn: turnId, at, text, ...(name ? { author: name } : {}), ...(mine ? { mine: true } : {}), ...(delivery ? { delivery } : {}), ...(attachments ? { attachments } : {}) });
       return;
     }
     const turn = userTurn || turnId;

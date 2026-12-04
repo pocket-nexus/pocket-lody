@@ -27,6 +27,7 @@ import { Changes, OK, unavailableBackend, type LodyBackend } from "./backend.ts"
 import { createCliBackend, type CliConfig } from "./cli.ts";
 import { nodeRunsLody } from "./cli-map.ts";
 import { createFixtureBackend } from "./fixture.ts";
+import { createLiveBackend, supportsLiveDriver, type LiveConfig } from "./live.ts";
 import { createRemoteBackend } from "./remote.ts";
 import { createLodyService, type LodyService } from "./service.ts";
 import { installCli, setupTarget, SetupError, systemDeps, type SetupDeps } from "./setup.ts";
@@ -38,6 +39,8 @@ export interface ProviderContext {
   /** the companion's store directory */
   storeDir: string;
   log: (line: string) => void;
+  /** Open a sign-in URL directly on this device (e.g. Android in-app WebView) */
+  openLogin?: (url: string) => Promise<void> | void;
   /** the network and processes setup uses; default: this computer's */
   setup?: SetupDeps;
   /** where a CLI is looked for besides the store, for tests: `cache` false
@@ -72,7 +75,7 @@ export interface LodyProvider {
 // --- the config ------------------------------------------------------------------
 
 export interface LodyConfig {
-  driver?: "fixture" | "cli" | "remote";
+  driver?: "live" | "fixture" | "cli" | "remote";
   /** cli: the Node that runs the CLI, and the CLI's entry script (or argv) */
   node?: string;
   cli?: string | string[];
@@ -105,7 +108,7 @@ export function loadConfig(storeDir: string): { config: LodyConfig; error?: stri
       const value = JSON.parse(readFileSync(file, "utf8")) as unknown;
       if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("it is not a JSON object");
       const config = value as LodyConfig;
-      if (config.driver !== undefined && config.driver !== "fixture" && config.driver !== "cli" && config.driver !== "remote") return { config: {}, error: `${file} names the driver "${String(config.driver)}"; it is "fixture", "cli" or "remote".` };
+      if (config.driver !== undefined && config.driver !== "live" && config.driver !== "fixture" && config.driver !== "cli" && config.driver !== "remote") return { config: {}, error: `${file} names the driver "${String(config.driver)}"; it is "live", "fixture", "cli" or "remote".` };
       return { config };
     } catch (error) {
       return { config: {}, error: `${file} cannot be read: ${(error as Error).message}. Fix or remove it.` };
@@ -235,6 +238,7 @@ function withSetup(base: LodyBackend, options: { dir: string; deps: SetupDeps; l
     workspace: (id) => current.workspace(id),
     signin: () => current.signin(),
     signout: () => current.signout(),
+    openLogin: () => current.openLogin ? current.openLogin() : Promise.resolve({ ok: false, error: "This device cannot open a sign-in browser directly." }),
     async setup() {
       if (!setup || running) return OK;
       say({ state: "running", step: "Starting…" });
@@ -278,7 +282,23 @@ export function createBackend(config: LodyConfig, context: ProviderContext, conf
   try {
     const dir = serviceDir(context.storeDir);
     const located = config.driver === "fixture" || config.driver === "remote" ? undefined : locateCli(config, { storeDir: context.storeDir, ...context.locate });
-    const driver = config.driver ?? (located && "node" in located ? "cli" : "fixture");
+    const canLive = located && "node" in located ? supportsLiveDriver(located.cli) : false;
+    const driver = config.driver ?? (located && "node" in located ? (canLive ? "live" : "cli") : "fixture");
+    const liveBackend = (found: { node: string; cli: string[] }, with_: LodyConfig) => {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const live: LiveConfig = {
+        node: found.node,
+        cli: found.cli,
+        cacheDir: dir,
+        log: context.log,
+        ...(context.openLogin ? { openLogin: context.openLogin } : {}),
+        ...(with_.dataDir ? { dataDir: isAbsolute(with_.dataDir) ? with_.dataDir : join(dir, with_.dataDir) } : {}),
+        ...(with_.machineName ? { machineName: with_.machineName } : {}),
+        ...(with_.workspace ? { workspace: with_.workspace } : {}),
+        ...(with_.allowSignOut ? { allowSignOut: true } : {}),
+      };
+      return createLiveBackend(live);
+    };
     const cliBackend = (found: { node: string; cli: string[] }, with_: LodyConfig) => {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const cli: CliConfig = {
@@ -295,20 +315,21 @@ export function createBackend(config: LodyConfig, context: ProviderContext, conf
       return createCliBackend(cli);
     };
     // A device that can fetch the CLI itself offers to, over sample data
-    // (no driver chosen) or over the `cli` driver that found none. What it
+    // (no driver chosen) or over the `live`/`cli` driver that found none. What it
     // sets up is an account of the device's own.
     const deps = context.setup ?? systemDeps();
     const offered = setupTarget(deps.platform, deps.arch) !== undefined && !config.node && !config.cli && (!located || "missing" in located) && config.driver !== "fixture" && config.driver !== "remote";
     const afterSetup = (found: { node: string; cli: string }) => {
       const name = config.machineName ?? deviceName(context.locate?.env);
-      const next: LodyConfig = { ...config, driver: "cli", dataDir: config.dataDir ?? "account", ...(name ? { machineName: name } : {}) };
+      const useLive = supportsLiveDriver(found.cli);
+      const next: LodyConfig = { ...config, driver: useLive ? "live" : "cli", dataDir: config.dataDir ?? "account", ...(name ? { machineName: name } : {}) };
       try {
         mkdirSync(dir, { recursive: true, mode: 0o700 });
         writeFileSync(join(dir, "config.json"), `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
       } catch (error) {
         context.log(`lody: the config could not be written: ${(error as Error).message}`);
       }
-      return cliBackend({ node: found.node, cli: [found.cli] }, next);
+      return useLive ? liveBackend({ node: found.node, cli: [found.cli] }, next) : cliBackend({ node: found.node, cli: [found.cli] }, next);
     };
     if (driver === "fixture") {
       const fixture = createFixtureBackend({ auto: true, ...(typeof config.now === "number" ? { now: config.now } : {}), ...(config.start === "setup" || config.start === "signed-out" ? { start: config.start } : {}), ...(config.machineName ? { machine: config.machineName } : {}) });
@@ -327,8 +348,12 @@ export function createBackend(config: LodyConfig, context: ProviderContext, conf
       return createRemoteBackend({ url: config.url, ...(key ? { key } : {}), log: context.log });
     }
     if (!located || "missing" in located) {
-      if (offered) return withSetup(unavailableBackend("cli", "The Lody CLI is not on this device yet. Set it up to sign in."), { dir, deps, log: context.log, then: afterSetup });
-      return unavailableBackend("cli", located?.missing ?? "The lody CLI was not looked for.");
+      if (offered) return withSetup(unavailableBackend(driver, "The Lody CLI is not on this device yet. Set it up to sign in."), { dir, deps, log: context.log, then: afterSetup });
+      return unavailableBackend(driver, located?.missing ?? "The lody CLI was not looked for.");
+    }
+    if (driver === "live") {
+      if (!supportsLiveDriver(located.cli)) return cliBackend(located, config);
+      return liveBackend(located, config);
     }
     return cliBackend(located, config);
   } catch (error) {

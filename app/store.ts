@@ -45,7 +45,7 @@ export interface LodyStore {
   loadOlder(): void;
   send(request: SendRequest): Promise<ActionResponse>;
   create(request: CreateRequest): Promise<ActionResponse>;
-  act(path: "/cancel" | "/answer" | "/archive" | "/rename" | "/read" | "/workspace" | "/signin" | "/signout" | "/setup", body: Record<string, unknown>): Promise<ActionResponse>;
+  act(path: "/cancel" | "/answer" | "/archive" | "/rename" | "/read" | "/workspace" | "/signin" | "/open-login" | "/signout" | "/setup", body: Record<string, unknown>): Promise<ActionResponse>;
   mentions(query: string, sessionId?: string): Promise<MentionRow[]>;
   options(machineId?: string): Promise<CreateOptions>;
   /** ask again now: after a failure, or when the window comes back */

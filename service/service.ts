@@ -621,6 +621,8 @@ export function createLodyService(backend: LodyBackend, options: LodyServiceOpti
         return answered(await backend.workspace(text(body<{ id?: string }>(request).id, "Name the workspace to switch to.")));
       case "/signin":
         return answered(await backend.signin());
+      case "/open-login":
+        return answered(backend.openLogin ? await backend.openLogin() : { ok: false, error: "This device cannot open a sign-in browser directly." });
       case "/setup":
         return answered(backend.setup ? await backend.setup() : { ok: false, error: "This bridge has nothing to set up." });
       case "/signout":
@@ -630,7 +632,7 @@ export function createLodyService(backend: LodyBackend, options: LodyServiceOpti
   }
 
   const GETS = new Set(["/sync", "/session", "/mentions", "/options"]);
-  const POSTS = new Set(["/draft", "/send", "/create", "/cancel", "/answer", "/archive", "/rename", "/read", "/workspace", "/signin", "/signout", "/setup"]);
+  const POSTS = new Set(["/draft", "/send", "/create", "/cancel", "/answer", "/archive", "/rename", "/read", "/workspace", "/signin", "/open-login", "/signout", "/setup"]);
 
   async function handle(request: LodyServiceRequest): Promise<LodyServiceResponse> {
     const method = request.method.toUpperCase();

@@ -31,8 +31,12 @@ export type LinkPhase =
 
 export interface Link {
   phase: LinkPhase;
-  /** "fixture" (sample data), "cli" (the lody CLI on this computer), "remote" (a bridge on another computer) */
+  /** "live" (persistent Loro Streams sync), "fixture" (sample data), "cli" (the lody CLI on this computer), "remote" (a bridge on another computer) */
   driver: string;
+  /** live sync transport state when signed in */
+  sync?: "live" | "syncing" | "cached" | "reconnecting";
+  /** this device can open `url` in an in-app browser (Android WebView) via POST /open-login */
+  canOpenLogin?: boolean;
   /** the computer the data comes through, for "Linked through …" */
   via?: string;
   user?: { name: string; email?: string };
@@ -249,7 +253,8 @@ export interface CreateRequest {
 /** POST /cancel {session}, /answer {session, requestId, option, text?},
  *  /archive {session, archived}, /rename {session, title}, /read {session},
  *  /workspace {id}, /signin {} (start a device sign-in: the link then carries
- *  `url`, `code` and `expiresAt`), /signout {} (end the bridge's own account,
+ *  `url`, `code` and `expiresAt`), /open-login {} (open the active sign-in URL
+ *  in the handheld's in-app WebView), /signout {} (end the bridge's own account,
  *  or call off a sign-in that is waiting), /setup {} (fetch what `link.setup`
  *  offers). */
 export interface ActionResponse {

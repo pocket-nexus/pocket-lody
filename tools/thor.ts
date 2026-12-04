@@ -32,24 +32,30 @@
 //
 // ANDROID_SERIAL names the device when several are attached.
 import { $ } from "bun";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildApplet } from "./build.ts";
 import { CACHE, omarchy, ROOT } from "./paths.ts";
 
 const PACKAGE = "dev.pocketnexus.omarchy";
-const HANDHELD = process.env.POCKET_LODY_HANDHELD ?? "ayn-thor";
-const OUT = join(CACHE, HANDHELD, "lody.pocket");
+const MODELS: Record<string, string> = { "AYN Thor": "ayn-thor", "Retroid Pocket Duo Lite": "retroid-pocket-duo-lite" };
 const SHOTS = join(CACHE, "shots");
 const ROOTFS = "files/linux/rootfs";
 const HOME = "/home/omarchy";
 const APPLETS = `${HOME}/.local/share/omarchy-pocket/applets`;
 const SERVICE = `${HOME}/.local/share/omarchy-pocket/companion/services/lody`;
 const NODE_VERSION = process.env.POCKET_LODY_NODE ?? "v24.22.3";
-const LODY_VERSION = process.env.POCKET_LODY_CLI ?? "0.113.1";
+const LODY_VERSION = process.env.POCKET_LODY_CLI ?? "0.119.0";
 const adb = (...args: string[]) => $`adb ${args}`.quiet().nothrow();
 const shellQuote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
+
+async function detectHandheld(): Promise<{ id: string; model: string }> {
+  const model = (await adb("shell", "getprop", "ro.product.model")).stdout.toString().trim() || "Pocket handheld";
+  const id = process.env.POCKET_LODY_HANDHELD ?? MODELS[model] ?? "ayn-thor";
+  return { id, model };
+}
 
 /** Ends omarchy-pocketd; the app's LinuxService starts it again. Answers
  *  when the shell has its bridge to the new one: a request made before that
@@ -154,47 +160,106 @@ async function shot(name: string) {
   }
 }
 
+/** Reuse this Mac's ~/.lody/credentials.json on the handheld with a fresh
+ *  handheld machineId (so it never conflicts with the Mac's daemon), write
+ *  the live driver config, and restart omarchy-pocketd. */
+async function authFromMac(workspace?: string) {
+  const source = join(homedir(), ".lody", "credentials.json");
+  if (!existsSync(source)) throw new Error(`No Lody credentials on this computer at ${source}; sign in with Lody first.`);
+  const creds = JSON.parse(readFileSync(source, "utf8")) as { version?: number; token?: string; user?: Record<string, unknown> };
+  if (!creds.token || !creds.user) throw new Error(`${source} does not contain a valid Lody token and user.`);
+  const { model } = await detectHandheld();
+  // Preserve an existing handheld machineId if already generated on device
+  const existingId = (await adb("shell", `run-as ${PACKAGE} cat ${ROOTFS}${SERVICE}/account/machine-id 2>/dev/null`)).stdout.toString().trim();
+  const machineId = /^[0-9a-f-]{32,}$/i.test(existingId) ? existingId : randomUUID();
+  const deviceCreds = {
+    version: creds.version ?? 3,
+    token: creds.token,
+    user: creds.user,
+    machine: { machineName: model, machineId },
+    createdAt: new Date().toISOString(),
+  };
+  mkdirSync(CACHE, { recursive: true });
+  const tmpCreds = join(CACHE, ".device-credentials.json");
+  const tmpMid = join(CACHE, ".device-machine-id");
+  const tmpCfg = join(CACHE, "config.json");
+  writeFileSync(tmpCreds, JSON.stringify(deviceCreds, null, 2) + "\n", { mode: 0o600 });
+  writeFileSync(tmpMid, machineId + "\n", { mode: 0o600 });
+  writeFileSync(
+    tmpCfg,
+    JSON.stringify({ driver: "live", dataDir: "account", machineName: model, ...(workspace ? { workspace } : {}) }, null, 2) + "\n",
+    { mode: 0o600 },
+  );
+  try {
+    await put(tmpCreds, `${SERVICE}/account/credentials.json`, "600");
+    await put(tmpMid, `${SERVICE}/account/machine-id`, "600");
+    await put(tmpCfg, `${SERVICE}/config.json`, "600");
+  } finally {
+    rmSync(tmpCreds, { force: true });
+    rmSync(tmpMid, { force: true });
+  }
+  console.log(`auth-from-mac: provisioned ${model} (machineId ${machineId.slice(0, 8)}…) with live driver`);
+  await restart();
+}
+
 const argv = process.argv.slice(2);
 for (let i = 0; i < argv.length; i++) {
   switch (argv[i]) {
     case "build": {
-      const host = JSON.parse(await Bun.file(join(omarchy(), "android/handhelds", HANDHELD, "pocket.host.json")).text());
+      const { id } = await detectHandheld();
+      const out = join(CACHE, id, "lody.pocket");
+      const host = JSON.parse(await Bun.file(join(omarchy(), "android/handhelds", id, "pocket.host.json")).text());
       // the handheld's host contract, and Omarchy Pocket's layer that hands its shell's resting pointer on as the frame's pointer
-      const built = await buildApplet({ target: join(omarchy(), "android/handhelds", HANDHELD, "pocket.host.json"), out: OUT, stage: host.display.logicalViewports[0], layers: [join(omarchy(), "host/layers/pointer.ts")] });
-      console.log(`built ${(built.bytes / 1024).toFixed(0)} KiB`);
+      const built = await buildApplet({ target: join(omarchy(), "android/handhelds", id, "pocket.host.json"), out, stage: host.display.logicalViewports[0], layers: [join(omarchy(), "host/layers/pointer.ts")] });
+      console.log(`built ${id}: ${(built.bytes / 1024).toFixed(0)} KiB`);
       break;
     }
     case "push": {
-      await adb("push", OUT, "/data/local/tmp/lody.pocket");
+      const { id } = await detectHandheld();
+      const out = join(CACHE, id, "lody.pocket");
+      await adb("push", out, "/data/local/tmp/lody.pocket");
       const copied = await adb("shell", `run-as ${PACKAGE} sh -c 'mkdir -p ${ROOTFS}${APPLETS} && cp /data/local/tmp/lody.pocket ${ROOTFS}${APPLETS}/lody.pocket && ls -la ${ROOTFS}${APPLETS}/lody.pocket'`);
       console.log(`${copied.stdout}${copied.stderr}`.trim());
       break;
     }
     case "open":
-      console.log(await root(`omarchy-shell pocket.window app ${APPLETS}/lody.pocket Lody applet`));
+      console.log(await root(`omarchy-shell pocket.window app $(test -f ${APPLETS}/lody.pocket && echo ${APPLETS}/lody.pocket || echo /usr/share/omarchy-pocket/applets/lody.pocket) Lody applet`));
       break;
     case "shot":
       await shot(argv[++i] ?? "shot");
       break;
     case "log": {
-      // omarchy-pocketd's lines are in Android's log, under its own tag
       const count = argv[i + 1] && /^\d+$/.test(argv[i + 1]!) ? argv[++i]! : "40";
-      const lines = (await adb("logcat", "-d", "-s", "omarchy-pocketd", "-t", "2000")).stdout.toString().split("\n").filter((line) => line.includes("omarchy-pocketd"));
-      console.log(lines.slice(-Number(count)).join("\n"));
+      const fileLog = (await adb("shell", `run-as ${PACKAGE} tail -n ${count} files/linux/pocketd.log 2>/dev/null`)).stdout.toString().trim();
+      if (fileLog) {
+        console.log(fileLog);
+      } else {
+        const lines = (await adb("logcat", "-d", "-s", "omarchy-pocketd", "-t", "2000")).stdout.toString().split("\n").filter((line) => line.includes("omarchy-pocketd"));
+        console.log(lines.slice(-Number(count)).join("\n"));
+      }
       break;
     }
     case "config": {
       let json = argv[++i] ?? "{}";
-      // the driver on the device itself, signed in as a machine named after the device
-      if (json === "device") json = JSON.stringify({ driver: "cli", dataDir: "account", machineName: (await adb("shell", "getprop", "ro.product.model")).stdout.toString().trim() || "Pocket handheld" });
+      // the live driver on the device itself, signed in as a machine named after the device
+      if (json === "device") {
+        const { model } = await detectHandheld();
+        json = JSON.stringify({ driver: "live", dataDir: "account", machineName: model });
+      }
       JSON.parse(json);
       const dir = `${ROOTFS}${HOME}/.local/share/omarchy-pocket/companion/services/lody`;
+      mkdirSync(CACHE, { recursive: true });
       writeFileSync(join(CACHE, "config.json"), json);
       await adb("push", join(CACHE, "config.json"), "/data/local/tmp/lody-config.json");
       const wrote = await adb("shell", `run-as ${PACKAGE} sh -c 'mkdir -p ${dir} && cp /data/local/tmp/lody-config.json ${dir}/config.json && chmod 600 ${dir}/config.json'`);
       console.log(`${wrote.stdout}${wrote.stderr}`.trim() || "config written");
       await adb("shell", "rm", "-f", "/data/local/tmp/lody-config.json");
       await restart();
+      break;
+    }
+    case "auth-from-mac": {
+      const workspace = argv[i + 1] && !["build", "push", "open", "shot", "log", "config", "provision", "daemon", "restart", "call", "sh"].includes(argv[i + 1]!) ? argv[++i] : undefined;
+      await authFromMac(workspace);
       break;
     }
     case "provision":
