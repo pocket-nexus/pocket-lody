@@ -9,12 +9,14 @@
 //
 // POCKET_LODY_PACKAGE names the installed package the request is made as
 // (its manifest is what admits it to the service).
+import { existsSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 
 const [method = "GET", path = "/sync?rev=-1", body = ""] = process.argv.slice(2);
 const home = process.env.HOME ?? "/home/omarchy";
-const pkg = process.env.POCKET_LODY_PACKAGE ?? join(home, ".local/share/omarchy-pocket/applets/lody.pocket");
+const localPkg = join(home, ".local/share/omarchy-pocket/applets/lody.pocket");
+const pkg = process.env.POCKET_LODY_PACKAGE ?? (existsSync(localPkg) ? localPkg : "/usr/share/omarchy-pocket/applets/lody.pocket");
 const runtime = process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid?.() ?? 1000}`;
 const timeoutMs = Number(process.env.POCKET_LODY_TIMEOUT_MS ?? 60_000);
 const h = 0x40000000 + Math.floor(Math.random() * 0x3fffffff);

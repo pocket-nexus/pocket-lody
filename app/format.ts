@@ -35,11 +35,14 @@ export interface SessionGroup {
 }
 
 /** The list as Lody's Status view orders it: what needs a person first, then what is working, what just changed and was not read, then the rest by recency. Child tabs follow their parent. */
-export function groupSessions(rows: readonly SessionRow[], filter: string): SessionGroup[] {
+export function groupSessions(rows: readonly SessionRow[], filter: string, showArchived = false): SessionGroup[] {
   const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
   const matches = (row: SessionRow) => words.every((word) => `${row.title} ${row.project ?? ""} ${row.branch ?? ""} ${row.agent ?? ""}`.toLowerCase().includes(word));
-  const shown = rows.filter((row) => !row.archived && !row.parentId && (words.length === 0 || matches(row)));
+  const shown = rows.filter((row) => Boolean(row.archived) === showArchived && !row.parentId && (words.length === 0 || matches(row)));
   const byRecent = (a: SessionRow, b: SessionRow) => b.updatedAt - a.updatedAt;
+  if (showArchived) {
+    return shown.length > 0 ? [{ id: "archived", title: "Archived", rows: shown.sort(byRecent) }] : [];
+  }
   const groups: SessionGroup[] = [
     { id: "waiting", title: "Needs you", rows: shown.filter((row) => row.state === "waiting" || row.state === "failed").sort(byRecent) },
     { id: "running", title: "Working", rows: shown.filter((row) => row.state === "running" || row.state === "starting").sort(byRecent) },

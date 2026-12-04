@@ -10,7 +10,7 @@
 // controls, a sheet or a popover, typing in place or on a docked keyboard)
 // is the surface's Environment and PocketUI's idioms (PocketJS framework/src/pocketui/core/env.ts).
 import { createMemo, Show } from "solid-js";
-import { confirm, Panes, presentMenu, Scaffold, Toast, useUI, ZStack, type Command, type EditorHandle, type UIElement } from "@pocketjs/framework/ui";
+import { confirm, Panes, present, presentMenu, Scaffold, TextEditor, Toast, useUI, VStack, ZStack, type Command, type EditorHandle, type UIElement } from "@pocketjs/framework/ui";
 import { presentCreate } from "./create.tsx";
 import { InfoPane } from "./info.tsx";
 import { LinkPane } from "./link.tsx";
@@ -25,12 +25,84 @@ export function App(props: { app: AppState }): UIElement {
   const store = app.store;
   let composer: EditorHandle | undefined;
 
+  const openFilter = () => {
+    let editor: EditorHandle | undefined;
+    const apply = () => {
+      app.setFilter(editor?.model.value().text.trim() ?? "");
+      sheet.dismiss();
+    };
+    const sheet = present(
+      ui,
+      () => (
+        <VStack padding={[8, ui.metric().gutter + 4]}>
+          <TextEditor
+            ui={ui}
+            part="field"
+            placeholder="Title, project, branch or agent"
+            initial={app.filter() ? { text: app.filter(), tokens: [] } : undefined}
+            maxLines={1}
+            enterSubmits
+            onSubmit={apply}
+            handle={(handle) => { editor = handle; handle.focus(); }}
+            name="filter.query"
+          />
+        </VStack>
+      ),
+      {
+        style: "sheet",
+        title: "Filter Sessions",
+        actions: () => [
+          { label: "Clear", role: "cancel", run: () => { app.setFilter(""); sheet.dismiss(); } },
+          { label: "Apply", role: "primary", run: apply },
+        ],
+      },
+    );
+  };
+
+  const openRename = (id: string, currentTitle: string) => {
+    let editor: EditorHandle | undefined;
+    const save = () => {
+      const next = editor?.model.value().text.trim() ?? "";
+      if (!next) return;
+      sheet.dismiss();
+      void store.act("/rename", { session: id, title: next }).then((result) => app.say(result.ok ? "Renamed" : (result.error ?? "Could not rename."), !result.ok));
+    };
+    const sheet = present(
+      ui,
+      () => (
+        <VStack padding={[8, ui.metric().gutter + 4]}>
+          <TextEditor
+            ui={ui}
+            part="field"
+            placeholder="Session title"
+            initial={currentTitle ? { text: currentTitle, tokens: [] } : undefined}
+            maxLines={2}
+            enterSubmits
+            onSubmit={save}
+            handle={(handle) => { editor = handle; handle.focus(); }}
+            name="rename.title"
+          />
+        </VStack>
+      ),
+      {
+        style: "sheet",
+        title: "Rename Session",
+        actions: () => [
+          { label: "Cancel", role: "cancel" },
+          { label: "Save", role: "primary", run: save },
+        ],
+      },
+    );
+  };
+
   const listCommands = createMemo<Command[]>(() => {
     const snapshot = store.snapshot();
     const ready = snapshot?.link.phase === "ready";
     return [
       { id: "session.new", title: "New Session", short: "New", button: "action", key: "Control+n", bar: true, disabled: !ready, run: () => presentCreate(ui, app) },
       { id: "commands.menu", title: "Commands", short: "Menu", button: "option", run: () => ui.commands.openMenu?.() },
+      { id: "session.filter", title: app.filter() ? "Edit Filter" : "Filter Sessions", key: "Control+f", menu: "View", disabled: !ready, run: openFilter },
+      { id: "session.archived", title: "Show Archived", menu: "View", checked: app.showArchived(), disabled: !ready, run: () => app.setShowArchived(!app.showArchived()) },
       {
         // the pad's way to move a session onto the message: pick it up here, put it down on the field
         id: "session.mention",
@@ -85,6 +157,7 @@ export function App(props: { app: AppState }): UIElement {
       { id: "session.stop", title: "Stop the Agent", short: "Stop", button: "action", key: "Control+.", bar: true, menu: "Session", destructive: true, disabled: transcript?.sessionId !== id || !transcript.can.cancel, run: () => act("/cancel", { session: id }, "Stopping") },
       { id: "session.info", title: "Session Info", short: "Info", key: "Control+i", bar: true, menu: "Session", checked: app.inspector(), run: () => app.setInspector(!app.inspector()) },
       { id: "session.compose", title: "Write a Message", short: "Write", key: "Control+l", menu: "Session", run: () => composer?.focus() },
+      { id: "session.rename", title: "Rename", menu: "Session", run: () => openRename(id, row?.title ?? "") },
       {
         id: "session.archive",
         title: row?.archived ? "Restore from Archive" : "Archive",

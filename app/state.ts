@@ -20,6 +20,8 @@ export interface AppState {
   setInspector(open: boolean): void;
   filter: Accessor<string>;
   setFilter(value: string): void;
+  showArchived: Accessor<boolean>;
+  setShowArchived(value: boolean): void;
   /** where the reader was in a session's transcript; absent: at the end */
   positions: Map<string, FeedAnchor | null>;
   drafts: Map<string, Draft>;
@@ -59,6 +61,7 @@ export function createAppState(transport: Transport, memory?: Memory): AppState 
   const [selected, setSelected] = createSignal<string | null>(null);
   const [inspector, setInspector] = createSignal(false);
   const [filter, setFilter] = createSignal("");
+  const [showArchived, setShowArchived] = createSignal(false);
   const [unfolded, setUnfolded] = createSignal<ReadonlySet<string>>(new Set());
   const [now, setNow] = createSignal(Date.now());
   const [notice, setNotice] = createSignal<{ text: string; failed: boolean } | null>(null);
@@ -114,6 +117,8 @@ export function createAppState(transport: Transport, memory?: Memory): AppState 
     },
     filter,
     setFilter,
+    showArchived,
+    setShowArchived,
     positions: new Map(),
     drafts: new Map(),
     unfolded,

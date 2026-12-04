@@ -26,7 +26,7 @@ export function LinkPane(props: { app: AppState }): UIElement {
   const app = props.app;
   const store = app.store;
   const link = () => store.link();
-  const act = (path: "/signin" | "/signout" | "/setup") => void store.act(path, {}).then((result) => !result.ok && app.say(result.error ?? "That did not work.", true));
+  const act = (path: "/signin" | "/open-login" | "/signout" | "/setup") => void store.act(path, {}).then((result) => !result.ok && app.say(result.error ?? "That did not work.", true));
   // the clock for the code's countdown: the applet's own, a second at a time while a code shows
   const left = () => remaining(link()?.expiresAt, app.clock());
   const wide = () => ui.size().width >= 420;
@@ -69,12 +69,26 @@ export function LinkPane(props: { app: AppState }): UIElement {
                 </Show>
               </Card>
             </Show>
-            <Button label="Cancel" onPress={() => act("/signout")} name="link.cancel" />
+            <HStack spacing={8}>
+              <Show when={link()?.canOpenLogin && link()?.url}>
+                <Button label="Open Sign-In Here" kind="filled" onPress={() => act("/open-login")} name="link.open" />
+              </Show>
+              <Button label="Cancel" onPress={() => act("/signout")} name="link.cancel" />
+            </HStack>
           </VStack>
           </Scroll>
         </Match>
         <Match when={link()?.phase === "signed-out"}>
-          <Placeholder title="Sign in to Lody" detail={link()?.detail ?? `${link()?.machine ?? "This device"} is not signed in to Lody.`} action={{ label: "Sign In", run: () => act("/signin") }} />
+          <VStack grow={1} justify="center" align="center" padding={[20, 24]} spacing={10}>
+            <Text role="title" align="center">Sign in to Lody</Text>
+            <Text tone="muted" align="center" maxWidth={320}>{link()?.detail ?? `${link()?.machine ?? "This device"} is not signed in to Lody.`}</Text>
+            <HStack spacing={8}>
+              <Show when={link()?.canOpenLogin}>
+                <Button label="Sign In Here" kind="filled" onPress={() => act("/open-login")} name="link.webview" />
+              </Show>
+              <Button label={link()?.canOpenLogin ? "QR Code" : "Sign In"} kind={link()?.canOpenLogin ? "tinted" : "filled"} onPress={() => act("/signin")} name="link.signin" />
+            </HStack>
+          </VStack>
         </Match>
         <Match when={true}>
           <Placeholder title="Lody is not reachable" detail={link()?.detail ?? "The bridge could not reach Lody."} action={{ label: "Try Again", run: () => store.retry() }} />

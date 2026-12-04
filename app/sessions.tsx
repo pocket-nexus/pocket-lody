@@ -1,7 +1,7 @@
 // pocket-lody/app/sessions.tsx — the list pane: the workspace's sessions,
 // what needs a person first (format.ts groupSessions).
 import { createMemo, Match, onCleanup, Show, Switch, type Accessor } from "solid-js";
-import { Bar, Button, Card, Feed, Placeholder, Row, Section, StatusDot, Text, useCommands, useUI, VStack, type Command, type Instance, type UIElement } from "@pocketjs/framework/ui";
+import { Bar, Button, Card, Feed, HStack, Placeholder, Row, Section, StatusDot, Text, useCommands, useUI, VStack, type Command, type Instance, type UIElement } from "@pocketjs/framework/ui";
 import type { SessionRow } from "../protocol.ts";
 import { age, groupSessions, sessionDetail, STATE_TONE } from "./format.ts";
 import type { AppState } from "./state.ts";
@@ -16,7 +16,7 @@ export function SessionList(props: { app: AppState; commands: Accessor<Command[]
   useCommands(props.commands, { id: "list", within: () => pane });
   const rows = createMemo<ListRow[]>(() => {
     const out: ListRow[] = [];
-    for (const group of groupSessions(store.sessions(), app.filter())) {
+    for (const group of groupSessions(store.sessions(), app.filter(), app.showArchived())) {
       out.push({ key: `section:${group.id}`, section: group.title, count: group.rows.length });
       for (const session of group.rows) out.push({ key: session.id, session });
     }
@@ -31,12 +31,27 @@ export function SessionList(props: { app: AppState; commands: Accessor<Command[]
     const link = store.link();
     if (!link) return "Connecting";
     if (link.phase !== "ready") return link.phase === "unavailable" ? "Unavailable" : "Signed out";
+    if (link.sync === "reconnecting") return "Reconnecting";
+    if (link.sync === "syncing") return "Syncing";
     const count = store.sessions().filter((row) => row.state === "running" || row.state === "starting").length;
-    return count > 0 ? `${count} working` : link.via ? `Through ${link.via}` : "Up to date";
+    const waiting = store.sessions().filter((row) => row.state === "waiting").length;
+    const prefix = link.sync === "live" ? "Live" : link.sync === "cached" ? "Cached" : "";
+    if (waiting > 0) return prefix ? `${prefix} - ${waiting} waiting` : `${waiting} waiting`;
+    if (count > 0) return prefix ? `${prefix} - ${count} working` : `${count} working`;
+    if (prefix) return prefix;
+    return link.via ? `Through ${link.via}` : "Up to date";
   };
   return (
     <VStack ref={(instance) => { pane = instance; }}>
       <Bar title={workspace()} subtitle={subtitle()} commands={props.commands()} back={false} />
+      <Show when={app.filter() || app.showArchived()}>
+        <HStack padding={[4, ui.metric().gutter]} spacing={6} align="center">
+          <Text role="caption" tone="note" lines={1} grow={1}>
+            {`${app.showArchived() ? "Archived" : "Filtered"}${app.filter() ? `: ${app.filter()}` : ""}`}
+          </Text>
+          <Button label="Clear" kind="tinted" onPress={() => { app.setFilter(""); app.setShowArchived(false); }} name="sessions.clearFilter" />
+        </HStack>
+      </Show>
       {/* sample data, on a device that could fetch what a real account needs */}
       <Show when={store.link()?.phase === "ready" && store.link()?.setup?.state === "needed"}>
         <VStack padding={[6, ui.metric().gutter]}>

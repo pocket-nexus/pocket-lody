@@ -76,6 +76,8 @@ export interface LodyBackend {
   workspace(id: string): Promise<ActionResponse>;
   signin(): Promise<ActionResponse>;
   signout(): Promise<ActionResponse>;
+  /** Open the active device sign-in URL directly on this device (e.g. Android WebView). */
+  openLogin?(): Promise<ActionResponse>;
   /** Fetch what `link.setup` offers. Only a bridge that offers it has this. */
   setup?(): Promise<ActionResponse>;
 

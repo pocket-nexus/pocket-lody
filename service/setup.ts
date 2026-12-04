@@ -26,7 +26,7 @@ const NODE_SHA256: Record<string, string> = {
   "linux-arm64": "6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c",
   "linux-x64": "4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb",
 };
-export const LODY_VERSION = "0.113.1";
+export const LODY_VERSION = "0.119.0";
 
 export interface SetupDeps {
   platform: string;

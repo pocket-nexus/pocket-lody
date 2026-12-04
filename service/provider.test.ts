@@ -73,7 +73,7 @@ describe("the lody provider", () => {
   test("an unknown driver, a remote without an address, a CLI that is not there", async () => {
     store({ driver: "telepathy" });
     expect((await sync()).snapshot!.link).toMatchObject({ phase: "unavailable" });
-    expect((await sync()).snapshot!.link.detail).toContain('it is "fixture", "cli" or "remote"');
+    expect((await sync()).snapshot!.link.detail).toContain('it is "live", "fixture", "cli" or "remote"');
     provider!.close();
     rmSync(dir, { recursive: true, force: true });
 
