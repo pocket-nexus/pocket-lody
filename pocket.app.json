@@ -4,6 +4,7 @@
   "id": "dev.pocket-nexus.lody",
   "title": "Lody",
   "version": "0.1.0",
+  "icon": "./icon.png",
   "applet": {
     "version": 1,
     "summary": "Your team's coding agents: read, steer and start their sessions.",
