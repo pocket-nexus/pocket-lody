@@ -72,7 +72,7 @@ describe("a bridge on another computer", () => {
     setTimeout(() => void far.rename("s-chat", "renamed far away"), 60);
     const answered = await held;
     expect(Date.now() - started).toBeLessThan(3000);
-    expect(answered.snapshot!.sessions.find((row) => row.id === "s-chat")!.title).toBe("renamed far away");
+    expect(answered.changes!.sessions!.find((row) => row.id === "s-chat")!.title).toBe("renamed far away");
   });
 
   test("a transcript crosses as increments and stays the far driver's list through a turn", async () => {
@@ -96,7 +96,7 @@ describe("a bridge on another computer", () => {
         const step = await get<Transcript>("/session", { id: "s-docs", rev });
         rev = step.rev;
         for (const item of step.items) held.set(item.id, item);
-        const merged = step.order!.map((id) => held.get(id)!);
+        const merged = step.order ? step.order.map((id) => held.get(id)!) : [...held.values()];
         return JSON.stringify(merged) === JSON.stringify(want) ? merged : undefined;
       }, `the items at ${elapsed} ms`);
     }
@@ -193,7 +193,7 @@ describe("serve.ts", () => {
     const held = fetch(`${url}/lody/sync?rev=${first.rev}&wait=20`);
     setTimeout(() => void far.rename("s-chat", "over http"), 50);
     const answered = (await (await held).json()) as SyncResponse;
-    expect(answered.snapshot!.sessions.find((row) => row.id === "s-chat")!.title).toBe("over http");
+    expect(answered.changes!.sessions!.find((row) => row.id === "s-chat")!.title).toBe("over http");
     const abort = new AbortController();
     const abandoned = fetch(`${url}/lody/sync?rev=${answered.rev}&wait=20`, { signal: abort.signal }).catch((error: Error) => error.name);
     setTimeout(() => abort.abort(), 40);

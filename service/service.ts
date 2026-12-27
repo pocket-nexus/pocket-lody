@@ -7,19 +7,22 @@
 //    counter's value when the workspace last differed from what was answered
 //    before; a transcript's `rev` and each of its items' are the same for a
 //    session. The counter starts at the clock's milliseconds, so a service
-//    that restarts never answers a number an applet already holds.
+//    that restarts never answers a number an applet already holds. An applet
+//    that names a number of this life gets what differs since: the rows of
+//    the list and the items of the transcript that changed.
 //  - The long poll. GET /sync is held until a number the applet named is
 //    behind, `wait` seconds pass, or the request is aborted.
 //  - Pages and increments of a transcript. The service remembers the oldest
 //    item it has given out for a session (the window); an increment's `order`
-//    lists the window's ids, and `older` says whether anything is before it.
+//    lists the window's ids when they are others than before, and `older`
+//    says whether anything is before it.
 //  - Drafts: a prompt longer than one request arrives in parts and is joined
 //    when a /send or /create names it.
 //
 // Every failure is JSON `{ok: false, error}` with a sentence for a person.
 
 import { PROTOCOL, type ActionResponse, type CreateRequest, type Item, type MentionRow, type SendRequest, type SessionRow, type Snapshot, type SyncResponse, type Transcript } from "./protocol.ts";
-import type { BackendChange, BackendTranscript, LodyBackend } from "./backend.ts";
+import type { BackendChange, BackendSnapshot, BackendTranscript, LodyBackend } from "./backend.ts";
 
 export interface LodyServiceRequest {
   method: string;
@@ -97,6 +100,62 @@ interface Held {
   rev: number;
 }
 
+/** What was last answered for the workspace, with the revision of every part. */
+class SnapshotLedger {
+  value?: Snapshot;
+  /** the first revision of this workspace here: an applet that holds an older one gets the whole */
+  private first = 0;
+  private readonly parts = new Map<"link" | "workspaces" | "machines", { json: string; rev: number }>();
+  private readonly rows = new Map<string, { json: string; rev: number }>();
+  private readonly gone = new Map<string, number>();
+
+  /** Takes what the driver holds now. True when anything differs. */
+  absorb(now: BackendSnapshot, next: () => number): boolean {
+    if (!this.value || this.value.workspaceId !== now.workspaceId) {
+      this.parts.clear();
+      this.rows.clear();
+      this.gone.clear();
+      this.first = 0;
+    }
+    const changed: { json: string; rev: number }[] = [];
+    const compare = <K>(held: Map<K, { json: string; rev: number }>, key: K, value: unknown) => {
+      const json = JSON.stringify(value);
+      const entry = held.get(key);
+      if (entry?.json === json) return;
+      const fresh = { json, rev: 0 };
+      held.set(key, fresh);
+      changed.push(fresh);
+    };
+    compare(this.parts, "link", now.link);
+    compare(this.parts, "workspaces", now.workspaces);
+    compare(this.parts, "machines", now.machines);
+    for (const row of now.sessions) compare(this.rows, row.id, row);
+    const ids = new Set(now.sessions.map((row) => row.id));
+    const went = [...this.rows.keys()].filter((id) => !ids.has(id));
+    if (changed.length === 0 && went.length === 0) return false;
+    const rev = next();
+    for (const entry of changed) entry.rev = rev;
+    for (const id of went) {
+      this.rows.delete(id);
+      this.gone.set(id, rev);
+    }
+    this.first ||= rev;
+    this.value = { rev, ...now };
+    return true;
+  }
+
+  /** What an applet that holds revision `since` is missing. */
+  answer(since: number | undefined): Pick<SyncResponse, "snapshot" | "changes"> {
+    const value = this.value!;
+    if (since === value.rev) return {};
+    if (since === undefined || since < this.first || since > value.rev) return { snapshot: value };
+    const part = (name: "link" | "workspaces" | "machines") => (this.parts.get(name)!.rev > since ? { [name]: value[name] } : {});
+    const sessions = value.sessions.filter((row) => this.rows.get(row.id)!.rev > since);
+    const gone = [...this.gone].filter(([id, rev]) => rev > since && !this.rows.has(id)).map(([id]) => id);
+    return { changes: { rev: value.rev, ...part("link"), ...part("workspaces"), ...part("machines"), ...(sessions.length ? { sessions } : {}), ...(gone.length ? { gone } : {}) } };
+  }
+}
+
 /** What was last answered for one session, with the revision of every part.
  *  `remote.ts` keeps one per session too, to send a far driver's transcript
  *  as increments. */
@@ -107,6 +166,8 @@ export class TranscriptLedger {
   /** the session is not in the workspace */
   gone = false;
   complete = true;
+  /** the revision `order` last changed at */
+  private orderRev = 0;
   private head = "";
   private state: Pick<BackendTranscript, "state" | "can" | "activeTurn"> = { state: "idle", can: { send: false, cancel: false, answer: false } };
   /** the oldest item given out */
@@ -146,7 +207,8 @@ export class TranscriptLedger {
       for (const id of [...this.items.keys()]) if (!seen.has(id)) this.items.delete(id);
       differs = true;
     }
-    if (!differs && (order.length !== this.order.length || order.some((id, at) => id !== this.order[at]))) differs = true;
+    const reordered = this.gone || order.length !== this.order.length || order.some((id, at) => id !== this.order[at]);
+    if (reordered) differs = true;
     const head = JSON.stringify([now.state, now.can, now.activeTurn ?? null, now.complete]);
     if (head !== this.head) differs = true;
     this.order = order;
@@ -156,6 +218,7 @@ export class TranscriptLedger {
     this.gone = false;
     if (!differs) return false;
     this.rev = next();
+    if (reordered) this.orderRev = this.rev;
     for (const held of changed) held.rev = this.rev;
     return true;
   }
@@ -200,14 +263,14 @@ export class TranscriptLedger {
     return { ...this.base(sessionId), older: start > 0 || !this.complete, items };
   }
 
-  /** The window's items newer than `since`, and the window's ids. */
+  /** The window's items newer than `since`, and the window's ids when they are others. */
   since(sessionId: string, since: number): Transcript {
     const start = this.windowAt();
     const order = this.order.slice(start);
     // a revision this ledger never gave (another life of the service): everything
     const from = since > this.rev ? -1 : since;
     const items = order.map((id) => this.items.get(id)!).filter((held) => held.rev > from).map((held) => held.item);
-    return { ...this.base(sessionId), older: start > 0 || !this.complete, items, order };
+    return { ...this.base(sessionId), older: start > 0 || !this.complete, items, ...(this.orderRev > from ? { order } : {}) };
   }
 
   /** Every held item newer than `since` and every id: the whole session, for `remote.ts`. */
@@ -291,25 +354,18 @@ export function createLodyService(backend: LodyBackend, options: LodyServiceOpti
   let closed = false;
 
   // --- the snapshot ---------------------------------------------------------
-  let snapshot: Snapshot | undefined;
-  let snapshotJson = "";
+  const held = new SnapshotLedger();
   let snapshotDirty = true;
   let snapshotPull: Promise<Snapshot> | undefined;
 
   function currentSnapshot(): Promise<Snapshot> {
-    if (snapshot && !snapshotDirty) return Promise.resolve(snapshot);
+    if (held.value && !snapshotDirty) return Promise.resolve(held.value);
     snapshotPull ??= (async () => {
       try {
         snapshotDirty = false;
-        const fresh = await backend.snapshot();
-        const text = JSON.stringify(fresh);
-        if (!snapshot || text !== snapshotJson) {
-          snapshotJson = text;
-          snapshot = { rev: next(), ...fresh };
-          // a sync that answered before this pull came back is waiting for it
-          wake();
-        }
-        return snapshot;
+        // a sync that answered before this pull came back is waiting for it
+        if (held.absorb(await backend.snapshot(), next)) wake();
+        return held.value!;
       } catch (error) {
         snapshotDirty = true;
         throw error;
@@ -488,9 +544,8 @@ export function createLodyService(backend: LodyBackend, options: LodyServiceOpti
     for (let look = 0; ; look++) {
       const seen = changes;
       // what the driver has not brought by the time to answer stays its own: the answer carries what is held
-      const current = await heldBy(currentSnapshot(), answerBy, snapshot);
-      const out: SyncResponse = { protocol: PROTOCOL, rev: current?.rev ?? rev ?? 0 };
-      if (current && current.rev !== rev) out.snapshot = current;
+      const current = await heldBy(currentSnapshot(), answerBy, held.value);
+      const out: SyncResponse = { protocol: PROTOCOL, rev: current?.rev ?? rev ?? 0, ...(current ? held.answer(rev) : {}) };
       if (sessionId) {
         const ledger = await heldBy(currentLedger(sessionId, look === 0), answerBy, ledgers.get(sessionId));
         if (ledger && !ledger.gone) {
@@ -499,7 +554,7 @@ export function createLodyService(backend: LodyBackend, options: LodyServiceOpti
         }
       }
       const left = deadline - now();
-      if (out.snapshot || out.transcript || left <= 0 || closed) return json(200, out);
+      if (out.snapshot || out.changes || out.transcript || left <= 0 || closed) return json(200, out);
       if (signal?.aborted) return fail(CANCELLED, "The request was cancelled.");
       await changeWithin(left, signal, seen);
       if (signal?.aborted) return fail(CANCELLED, "The request was cancelled.");

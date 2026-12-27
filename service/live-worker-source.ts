@@ -186,12 +186,14 @@ function scheduleCatalogEmit() {
 
 async function emitMachinesAndCatalog(syncFlocks = false) {
   if (!manager || !activeWorkspace || closing) return;
+  const from = manager;
+  const workspaceId = activeWorkspace.id;
   try {
-    const rawMachines = (await L.listAliveDocMetas(manager, L.isMachineDocRoomId)).map((entry) => entry.meta);
-    const presenceStates = manager.getPresenceStates?.();
+    const rawMachines = (await L.listAliveDocMetas(from, L.isMachineDocRoomId)).map((entry) => entry.meta);
+    const presenceStates = from.getPresenceStates?.();
     if (presenceStates) {
-      const view = await manager.getMachinePresenceView({ timeoutMs: 250 }).catch(() => ({ online: onlineSet, synced: false }));
-      if (view?.online) onlineSet = new Set(view.online);
+      const view = await from.getMachinePresenceView({ timeoutMs: 250 }).catch(() => ({ online: onlineSet, synced: false }));
+      if (view?.online && manager === from) onlineSet = new Set(view.online);
     }
 
     if (syncFlocks) {
@@ -199,8 +201,8 @@ async function emitMachinesAndCatalog(syncFlocks = false) {
       await Promise.all(
         targets.map(async (m) => {
           try {
-            const flockId = L.getMachineFlockDocId(activeWorkspace.id, m.id);
-            const handle = await manager.repo.openFlockDoc(flockId);
+            const flockId = L.getMachineFlockDocId(workspaceId, m.id);
+            const handle = await from.repo.openFlockDoc(flockId);
             await Promise.race([
               handle.syncOnce().catch(() => {}),
               new Promise((r) => setTimeout(r, 8000)),
@@ -211,11 +213,11 @@ async function emitMachinesAndCatalog(syncFlocks = false) {
     }
 
     const machineIds = rawMachines.map((m) => m.id);
-    const mergedAgents = await L.listMergedAgentConfigs(manager.repo, activeWorkspace.id, machineIds).catch(() => []);
+    const mergedAgents = await L.listMergedAgentConfigs(from.repo, workspaceId, machineIds).catch(() => []);
     const localProjects = [];
     for (const m of rawMachines) {
       try {
-        const handle = await manager.repo.openFlockDoc(L.getMachineFlockDocId(activeWorkspace.id, m.id));
+        const handle = await from.repo.openFlockDoc(L.getMachineFlockDocId(workspaceId, m.id));
         const rows = L.readMachineFlockRowsFromFlock(handle.flock);
         const locals = L.getMachineFlockLocalProjects(rows) ?? {};
         for (const [key, proj] of Object.entries(locals)) {
@@ -235,7 +237,7 @@ async function emitMachinesAndCatalog(syncFlocks = false) {
     // Roles catalog (best-effort)
     if (L.loadWorkspaceAgentRoleCatalog) {
       try {
-        const roles = await L.loadWorkspaceAgentRoleCatalog(manager.repo, activeWorkspace.id);
+        const roles = await L.loadWorkspaceAgentRoleCatalog(from.repo, workspaceId);
         if (Array.isArray(roles)) {
           roleCache = roles.map((r) => ({
             id: r.id,
@@ -254,6 +256,7 @@ async function emitMachinesAndCatalog(syncFlocks = false) {
       agentsByMachine.set(cfg.machineId, list);
     }
 
+    if (manager !== from) return; // another workspace was opened meanwhile
     machineCache = rawMachines.map((m) => ({
       ...m,
       online: onlineSet.has(m.id),
@@ -265,13 +268,13 @@ async function emitMachinesAndCatalog(syncFlocks = false) {
 
     emit({
       event: "catalog",
-      workspaceId: activeWorkspace.id,
+      workspaceId,
       machines: machineCache,
       projects: projectCache,
       roles: roleCache,
     });
   } catch (error) {
-    logErr("emitMachinesAndCatalog error: " + (error?.message ?? String(error)));
+    if (manager === from) logErr("emitMachinesAndCatalog error: " + (error?.message ?? String(error)));
   }
 }
 

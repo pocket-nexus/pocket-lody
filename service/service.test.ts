@@ -1,6 +1,7 @@
 // The service's routes over the fixture driver.
 import { afterEach, describe, expect, test } from "bun:test";
-import { PROTOCOL, type ActionResponse, type CreateOptions, type Item, type MentionRow, type SyncResponse, type Transcript } from "./protocol.ts";
+import type { BackendChange, BackendSnapshot } from "./backend.ts";
+import { PROTOCOL, type ActionResponse, type CreateOptions, type Item, type MentionRow, type SessionRow, type SyncResponse, type Transcript } from "./protocol.ts";
 import { createFixtureBackend, FIXTURE_TURN_MS, type FixtureBackend } from "./fixture.ts";
 import { createLodyService, rankMentions, type LodyService } from "./service.ts";
 
@@ -30,10 +31,10 @@ async function post<T = ActionResponse>(path: string, body: unknown = {}, query:
   return { status: response.status, body: JSON.parse(decoder.decode(response.body)) as T };
 }
 
-/** What an applet does with an increment: merge by id, keep `order`. */
+/** What an applet does with an increment: merge by id into `order`, or into the order it has. */
 function merge(held: Map<string, Item>, transcript: Transcript): Item[] {
   for (const item of transcript.items) held.set(item.id, item);
-  if (!transcript.order) return transcript.items;
+  if (!transcript.order) return [...held.values()];
   for (const id of [...held.keys()]) if (!transcript.order.includes(id)) held.delete(id);
   return transcript.order.map((id) => held.get(id)!);
 }
@@ -78,7 +79,42 @@ describe("sync", () => {
     const answered = await held;
     expect(Date.now() - started).toBeLessThan(2000);
     expect(answered.body.rev).toBeGreaterThan(body.rev);
-    expect(answered.body.snapshot!.sessions.find((row) => row.id === "s-chat")!.title).toBe("Lifetimes");
+    // the one row, and nothing of the rest
+    expect(answered.body.snapshot).toBeUndefined();
+    expect(Object.keys(answered.body.changes!).sort()).toEqual(["rev", "sessions"]);
+    expect(answered.body.changes!.sessions!.map((row) => [row.id, row.title])).toEqual([["s-chat", "Lifetimes"]]);
+  });
+
+  test("changes add up over several revisions, and name the rows that went", async () => {
+    let now: BackendSnapshot;
+    const fixture = createFixtureBackend({ now: NOW });
+    now = await fixture.snapshot();
+    let tell: (change: BackendChange) => void = () => {};
+    service = createLodyService({ ...fixture, driver: "fixture", snapshot: async () => now, subscribe: (listener) => ((tell = listener), () => {}) });
+    const set = (next: Partial<BackendSnapshot>) => {
+      now = { ...now, ...next };
+      tell({ kind: "snapshot" });
+    };
+    const { body: first } = await get<SyncResponse>("/sync", { rev: 0 });
+    const [gone, renamed, ...rest] = now.sessions as [SessionRow, SessionRow, ...SessionRow[]];
+    set({ sessions: [renamed, ...rest] });
+    const { body: second } = await get<SyncResponse>("/sync", { rev: first.rev });
+    expect(second.changes).toEqual({ rev: second.rev, gone: [gone.id] });
+    set({ sessions: [{ ...renamed, title: "Renamed" }, ...rest], machines: [] });
+    const { body: both } = await get<SyncResponse>("/sync", { rev: first.rev });
+    expect(both.changes).toEqual({ rev: both.rev, machines: [], sessions: [{ ...renamed, title: "Renamed" }], gone: [gone.id] });
+    // it came back: a row, and no longer gone
+    set({ sessions: [gone, { ...renamed, title: "Renamed" }, ...rest] });
+    const { body: back } = await get<SyncResponse>("/sync", { rev: both.rev });
+    expect(back.changes).toEqual({ rev: back.rev, sessions: [gone] });
+    // another workspace is another snapshot
+    set({ workspaceId: "ws-other", sessions: rest });
+    const { body: other } = await get<SyncResponse>("/sync", { rev: back.rev });
+    expect(other.changes).toBeUndefined();
+    expect(other.snapshot!.sessions).toEqual(rest);
+    // and so is one the applet has from another life of the service
+    const { body: ahead } = await get<SyncResponse>("/sync", { rev: other.rev + 1_000_000 });
+    expect(ahead.snapshot!.rev).toBe(other.rev);
   });
 
   test("a held sync is answered with the same revisions when wait runs out", async () => {
@@ -288,8 +324,11 @@ describe("a transcript", () => {
     const page = await get<Transcript>("/session", { id: "s-long", before: newest.body.items[0]!.id, limit: 10 });
     const after = await get<Transcript>("/session", { id: "s-long", rev: step.body.rev });
     expect(after.body.items).toHaveLength(0);
-    expect(after.body.order!.slice(0, 10)).toEqual(page.body.items.map((item) => item.id));
-    expect(after.body.order).toHaveLength(51);
+    expect(after.body.order).toBeUndefined();
+    await post("/send", { session: "s-long", text: "and now?" });
+    const wider = await get<Transcript>("/session", { id: "s-long", rev: after.body.rev });
+    expect(wider.body.order!.slice(0, 10)).toEqual(page.body.items.map((item) => item.id));
+    expect(wider.body.order).toHaveLength(52);
   });
 
   test("revision 0 is an applet that holds nothing: the newest page, cut to the byte budget", async () => {

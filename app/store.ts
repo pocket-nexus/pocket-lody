@@ -8,7 +8,8 @@
 // in process. Time is given too (`after`), because the applet's realm has no
 // timers and its clock stops while its window is off screen.
 import { batch, createSignal, type Accessor } from "solid-js";
-import type { ActionResponse, CreateOptions, CreateRequest, Item, Link, MentionRow, SendRequest, SessionRow, SessionState, Snapshot, SyncResponse, Transcript } from "../service/protocol.ts";
+import { PROTOCOL } from "../service/protocol.ts";
+import type { ActionResponse, CreateOptions, CreateRequest, Item, Link, MentionRow, SendRequest, SessionRow, SessionState, Snapshot, SnapshotChanges, SyncResponse, Transcript } from "../service/protocol.ts";
 
 export interface Transport {
   request(path: string, init?: { method?: "GET" | "POST"; body?: string; type?: string; timeoutMs?: number }): Promise<{ status: number; json: unknown }>;
@@ -142,10 +143,28 @@ export function createLodyStore(transport: Transport): LodyStore {
     setSnapshot(next);
   };
 
+  /** The held snapshot with what differs put in; every other row keeps its object. */
+  const applyChanges = ({ sessions, gone, ...parts }: SnapshotChanges) => {
+    const before = snapshot();
+    if (!before) return;
+    rev = parts.rev;
+    if (!sessions && !gone) return setSnapshot({ ...before, ...parts });
+    const changed = new Map((sessions ?? []).map((row) => [row.id, row]));
+    const left = new Set(gone ?? []);
+    const rows = before.sessions.filter((row) => !left.has(row.id)).map((row) => {
+      const fresh = changed.get(row.id);
+      changed.delete(row.id);
+      return fresh ?? row;
+    });
+    setSnapshot({ ...before, ...parts, sessions: [...rows, ...changed.values()] });
+  };
+
   const applyTranscript = (next: Transcript, incremental: boolean) => {
     if (next.sessionId !== openId) return;
     const held = transcript();
-    const items = mergeItems(held && held.sessionId === next.sessionId ? held.items : [], next.items, incremental ? next.order : undefined);
+    const before = held && held.sessionId === next.sessionId ? held.items : [];
+    // an increment without `order`: the same items as before, some of them changed
+    const items = mergeItems(before, next.items, incremental ? next.order ?? before.map((item) => item.id) : undefined);
     srev = next.rev;
     const value: OpenTranscript = { sessionId: next.sessionId, items, state: next.state, can: next.can, activeTurn: next.activeTurn, older: next.older, loading: false, loadingOlder: false };
     kept.set(next.sessionId, { transcript: value, srev });
@@ -161,12 +180,14 @@ export function createLodyStore(transport: Transport): LodyStore {
         if (stopped || mine !== generation) return;
         if (status !== 200) throw new Error(typeof (json as { error?: string })?.error === "string" ? (json as { error: string }).error : `The Lody service answered ${status}.`);
         const answer = json as SyncResponse;
+        if (answer.protocol !== PROTOCOL) throw new Error(answer.protocol > PROTOCOL ? "The Lody service is newer than this applet. Update the applet." : "The Lody service is older than this applet. Update the service on the computer.");
         failures = 0;
         batch(() => {
           setConnection("online");
           setFailure("");
           if (answer.snapshot) applySnapshot(answer.snapshot);
-          if (answer.transcript) applyTranscript(answer.transcript, srev > 0 && answer.transcript.order !== undefined);
+          if (answer.changes) applyChanges(answer.changes);
+          if (answer.transcript) applyTranscript(answer.transcript, srev > 0);
         });
       } catch (error) {
         if (stopped || mine !== generation) return;
