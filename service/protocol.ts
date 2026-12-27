@@ -1,4 +1,4 @@
-// pocket-lody/protocol.ts — what the applet and the `lody` companion service
+// pocket-lody/service/protocol.ts — what the applet and the `lody` companion service
 // say to each other. The service (pocket-lody/service) projects a Lody
 // workspace into rows the applet draws as they are: the applet's realm is
 // QuickJS on a handheld, so it sorts, groups and lays out and does not join
@@ -13,7 +13,7 @@
 // Every path is under https://companion.pocket/lody. Times are Unix ms.
 
 /** Bumped when a response's shape changes in a way an older applet cannot read. */
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
 
 // ---------------------------------------------------------------------------
 // The link: where the workspace's data comes from, and whether it is signed in.
@@ -122,7 +122,21 @@ export interface Snapshot {
   workspaces: WorkspaceRow[];
   workspaceId?: string;
   machines: MachineRow[];
+  /** in no order: the applet groups and sorts them */
   sessions: SessionRow[];
+}
+
+/** What differs from a snapshot the applet holds, of the same workspace. */
+export interface SnapshotChanges {
+  /** the revision the snapshot has with these changes */
+  rev: number;
+  link?: Link;
+  workspaces?: WorkspaceRow[];
+  machines?: MachineRow[];
+  /** the rows that changed or are new, whole */
+  sessions?: SessionRow[];
+  /** the ids of the rows that went */
+  gone?: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -181,9 +195,10 @@ export interface Transcript {
   activeTurn?: string;
   /** older items exist before `items[0]`: ask with `before=<items[0].id>` */
   older: boolean;
-  /** with `rev` in the request: the items that changed since, in transcript
-   *  order, to be merged by id; `order` then lists every id held, oldest
-   *  first. Without `rev`: the newest page, and no `order`. */
+  /** with a revision above 0 in the request: the items that changed since, in
+   *  transcript order, to be merged by id; `order` then lists every id held,
+   *  oldest first, and is absent when that list is the same as before.
+   *  Otherwise: the newest page. */
   items: Item[];
   order?: string[];
 }
@@ -193,12 +208,15 @@ export interface Transcript {
 // ---------------------------------------------------------------------------
 
 /** GET /sync?rev=<n>[&session=<id>&srev=<m>][&wait=<seconds, at most 25>]
- *  `snapshot` when the workspace is past `rev`; `transcript` when the session
- *  is past `srev`. Both absent: nothing changed within `wait`. */
+ *  `snapshot` or `changes` when the workspace is past `rev`; `transcript` when
+ *  the session is past `srev`. All absent: nothing changed within `wait`. */
 export interface SyncResponse {
   protocol: number;
   rev: number;
+  /** the whole: to an applet that holds none this service gave, or one of another workspace */
   snapshot?: Snapshot;
+  /** what differs from the snapshot of `rev` */
+  changes?: SnapshotChanges;
   transcript?: Transcript;
 }
 

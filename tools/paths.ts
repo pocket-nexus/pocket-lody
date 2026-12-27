@@ -25,15 +25,6 @@ export const POCKET_SHELL_CLI = join(POCKET_SHELL, "cli/pocket-shell.ts");
 /** pocket-nexus/applets: the network layer (lib/). */
 export const APPLETS = join(ROOT, "vendor/applets");
 
-/** A checkout beside this repository's, or the one `<NAME>_ROOT` names (pocket-hub, for the simulator's glyphs). `marker` is a file a checked-out one has. */
-export function dep(name: string, marker: string): string {
-  const named = process.env[`${name.toUpperCase().replace(/-/g, "_")}_ROOT`];
-  for (const candidate of [named, join(ROOT, "vendor", name), resolve(ROOT, "..", name)]) {
-    if (candidate && existsSync(join(candidate, marker))) return resolve(candidate);
-  }
-  throw new Error(`pocket-lody: no ${name} checkout: name one in ${name.toUpperCase().replace(/-/g, "_")}_ROOT`);
-}
-
 /** The Omarchy Pocket checkout the device tools build against: the one this repository is vendored in, or OMARCHY_POCKET. */
 export function omarchy(): string {
   for (const candidate of [process.env.OMARCHY_POCKET, resolve(ROOT, "../..")]) {

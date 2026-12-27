@@ -29,5 +29,5 @@
       "@pocketjs/framework/*": ["./vendor/pocket-shell/vendor/pocketjs/framework/src/*"]
     }
   },
-  "include": ["app", "service", "tools", "test", "protocol.ts", "vendor/pocketjs/framework/src/jsx.d.ts"]
+  "include": ["app", "service", "tools", "test", "vendor/pocketjs/framework/src/jsx.d.ts"]
 }

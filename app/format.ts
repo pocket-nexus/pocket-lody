@@ -1,5 +1,5 @@
 // pocket-lody/app/format.ts — values as a person reads them.
-import type { SessionRow, SessionState } from "../protocol.ts";
+import type { SessionRow, SessionState } from "../service/protocol.ts";
 
 /** How long ago, in the shortest form a list has room for: "now", "5m", "3h", "2d", "4w". */
 export function age(at: number, now: number): string {

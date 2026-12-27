@@ -1,0 +1,11 @@
+{
+  "name": "pocket-lody-service",
+  "version": "0.3.0",
+  "description": "A Lody workspace for Pocket Lody, as a service of Pocket Hub",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "lody": "0.125.1"
+  }
+}

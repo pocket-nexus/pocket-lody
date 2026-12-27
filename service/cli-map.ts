@@ -5,7 +5,7 @@
 // the files of `lody export`); every field is read defensively, because a
 // newer CLI may drop or rename one.
 
-import type { AskOption, DiffFile, Item, MachineRow, MentionRow, SendRequest, SessionRow, SessionState, ToolKind, ToolStatus, WorkspaceRow } from "../protocol.ts";
+import type { AskOption, DiffFile, Item, MachineRow, MentionRow, SendRequest, SessionRow, SessionState, ToolKind, ToolStatus, WorkspaceRow } from "./protocol.ts";
 
 type Json = Record<string, unknown>;
 
@@ -600,70 +600,88 @@ function noticeItem(item: Json, base: { id: string; turn: string; at: number }):
  *  calls with their commands and output, permission requests, notices and
  *  turn ends. The export leaves out a tool call's diff blocks, so no item
  *  has a `diff`. `busy` says the last turn may still be going. */
-export function mapExportTranscript(json: Json | undefined, context: { userId?: string; userName?: string; ownerId?: string; busy?: boolean } = {}): Item[] {
-  const items: Item[] = [];
+export type TranscriptContext = { userId?: string; userName?: string; ownerId?: string; busy?: boolean };
+/** The items of turns already mapped. A turn that is the same object has the
+ *  same items, and the same item objects. */
+export type TurnItems = WeakMap<Json, { key: string; items: Item[] }>;
+
+export function mapExportTranscript(json: Json | undefined, context: TranscriptContext = {}, known?: TurnItems): Item[] {
   const turns = list(json?.turns).map(record).filter((turn): turn is Json => turn !== undefined && (string(turn.turnId) !== undefined || string(turn.id) !== undefined));
+  const items: Item[] = [];
   let userTurn = "";
   turns.forEach((entry, position) => {
-    const turnId = (string(entry.turnId) ?? string(entry.id))!;
-    const at = time(entry.timestamp) ?? 0;
-    const parts = list(entry.items).map(record).filter((part): part is Json => part !== undefined);
-    const live = context.busy === true && position === turns.length - 1;
-    if (entry.role === "user") {
-      userTurn = turnId;
-      const partText = parts.filter((part) => part.type === "text" && typeof part.text === "string").map((part) => part.text as string).join("\n\n").trim();
-      const text = partText || (typeof entry.text === "string" ? entry.text.trim() : "") || (typeof entry.content === "string" ? entry.content.trim() : "");
-      const attachments = parts.reduce((count, part) => count + (part.type === "image" || part.type === "file" || part.type === "local_attachment" ? 1 : part.type === "image_group" ? list(part.images).length : 0), 0);
-      const author = record(entry.author);
-      const authorId = string(author?.userId) ?? string(entry.userId) ?? (author ? undefined : context.ownerId);
-      const mine = (!author || author.kind === "human") && context.userId !== undefined && authorId === context.userId;
-      const name = mine ? context.userName : author?.kind === "agent" ? string(author.name) : undefined;
-      const delivery = entry.sendStatus === "failed" || entry.status === "failed"
-        ? ("failed" as const)
-        : entry.status === "pending_apply"
-          ? ("sending" as const)
-          : entry.status === "queued"
-            ? ("queued" as const)
-            : undefined;
-      if (text || attachments) items.push({ k: "user", id: turnId, turn: turnId, at, text, ...(name ? { author: name } : {}), ...(mine ? { mine: true } : {}), ...(delivery ? { delivery } : {}), ...(attachments ? { attachments } : {}) });
-      return;
+    const newest = position === turns.length - 1;
+    if (entry.role === "user") userTurn = (string(entry.turnId) ?? string(entry.id))!;
+    const key = JSON.stringify([userTurn, newest, context.busy, context.userId, context.userName, context.ownerId]);
+    let held = known?.get(entry);
+    if (held?.key !== key) {
+      held = { key, items: turnItems(entry, userTurn, newest, context) };
+      known?.set(entry, held);
     }
-    const turn = userTurn || turnId;
-    let failed = false;
-    let lastText = -1;
-    const started = items.length;
-    parts.forEach((part, index) => {
-      const base = { id: `${turnId}:${index}`, turn, at };
-      if (part.type === "text" && typeof part.text === "string" && part.text.trim()) {
-        lastText = items.length;
-        items.push({ ...base, k: "text", text: part.text, ...(part.messagePhase === "final_answer" ? { final: true } : {}) });
-      } else if (part.type === "thought" && typeof part.text === "string" && part.text.trim()) items.push({ ...base, k: "thought", text: part.text });
-      else if (part.type === "plan") {
-        const entries = list(part.entries).map(record).filter((step): step is Json => step !== undefined && typeof step.content === "string").map((step) => ({ text: step.content as string, status: step.status === "completed" ? ("done" as const) : step.status === "in_progress" ? ("running" as const) : ("pending" as const) }));
-        if (entries.length) items.push({ ...base, k: "plan", entries });
-      } else if (part.type === "proposed_plan" && typeof part.markdown === "string" && part.status !== "cleared") items.push({ ...base, k: "text", text: part.markdown });
-      else if (part.type === "tool_call") items.push(...toolItem(part, base, live));
-      else if (part.type === "subagent_task") items.push({ ...base, k: "tool", kind: "delegate", title: oneLine(string(part.description) ?? string(part.summary) ?? "Subagent task", 120), status: part.status === "completed" ? "done" : part.status === "failed" ? "failed" : live ? "running" : "failed", ...(string(part.summary) && string(part.description) ? { output: tail(part.summary as string) } : {}) });
-      else if (part.type === "system_notice") {
-        failed ||= part.name === "chat_failed";
-        items.push(noticeItem(part, base));
-      } else if (part.type === "operation_completion") items.push({ ...base, k: "notice", ...completion(JSON.stringify(part)) });
-      else if (part.type === "operation_completion_batch") items.push({ ...base, k: "notice", tone: "done", text: `${number(part.memberCount) ?? "Some"} delegated tasks finished.` });
-    });
-    if (entry.role !== "assistant") return;
-    const last = lastText >= started ? items[lastText] : undefined;
-    if (last?.k === "text") {
-      if (live) items[lastText] = { ...last, streaming: true };
-      else if (!last.final) items[lastText] = { ...last, final: true };
-    }
-    const ended = entry.finished === true || number(entry.endedAt) !== undefined;
-    if (!live && (ended || position < turns.length - 1)) {
-      const startedAt = number(entry.startedAt);
-      const endedAt = number(entry.endedAt);
-      const model = string(record(entry.modelInfo)?.name) ?? string(record(entry.modelInfo)?.modelId);
-      items.push({ id: `${turnId}:end`, turn, at: endedAt ?? at, k: "turn-end", outcome: failed ? "failed" : "completed", ...(startedAt !== undefined && endedAt !== undefined && endedAt > startedAt ? { durationMs: endedAt - startedAt } : {}), ...(model ? { model } : {}) });
-    }
+    for (const item of held.items) items.push(item);
   });
+  return items;
+}
+
+/** One turn's items: the turn of the user message it answers is `userTurn`. */
+function turnItems(entry: Json, userTurn: string, newest: boolean, context: TranscriptContext): Item[] {
+  const items: Item[] = [];
+  const live = context.busy === true && newest;
+  const turnId = (string(entry.turnId) ?? string(entry.id))!;
+  const at = time(entry.timestamp) ?? 0;
+  const parts = list(entry.items).map(record).filter((part): part is Json => part !== undefined);
+  if (entry.role === "user") {
+    const partText = parts.filter((part) => part.type === "text" && typeof part.text === "string").map((part) => part.text as string).join("\n\n").trim();
+    const text = partText || (typeof entry.text === "string" ? entry.text.trim() : "") || (typeof entry.content === "string" ? entry.content.trim() : "");
+    const attachments = parts.reduce((count, part) => count + (part.type === "image" || part.type === "file" || part.type === "local_attachment" ? 1 : part.type === "image_group" ? list(part.images).length : 0), 0);
+    const author = record(entry.author);
+    const authorId = string(author?.userId) ?? string(entry.userId) ?? (author ? undefined : context.ownerId);
+    const mine = (!author || author.kind === "human") && context.userId !== undefined && authorId === context.userId;
+    const name = mine ? context.userName : author?.kind === "agent" ? string(author.name) : undefined;
+    const delivery = entry.sendStatus === "failed" || entry.status === "failed"
+      ? ("failed" as const)
+      : entry.status === "pending_apply"
+        ? ("sending" as const)
+        : entry.status === "queued"
+          ? ("queued" as const)
+          : undefined;
+    if (text || attachments) items.push({ k: "user", id: turnId, turn: turnId, at, text, ...(name ? { author: name } : {}), ...(mine ? { mine: true } : {}), ...(delivery ? { delivery } : {}), ...(attachments ? { attachments } : {}) });
+    return items;
+  }
+  const turn = userTurn || turnId;
+  let failed = false;
+  let lastText = -1;
+  parts.forEach((part, index) => {
+    const base = { id: `${turnId}:${index}`, turn, at };
+    if (part.type === "text" && typeof part.text === "string" && part.text.trim()) {
+      lastText = items.length;
+      items.push({ ...base, k: "text", text: part.text, ...(part.messagePhase === "final_answer" ? { final: true } : {}) });
+    } else if (part.type === "thought" && typeof part.text === "string" && part.text.trim()) items.push({ ...base, k: "thought", text: part.text });
+    else if (part.type === "plan") {
+      const entries = list(part.entries).map(record).filter((step): step is Json => step !== undefined && typeof step.content === "string").map((step) => ({ text: step.content as string, status: step.status === "completed" ? ("done" as const) : step.status === "in_progress" ? ("running" as const) : ("pending" as const) }));
+      if (entries.length) items.push({ ...base, k: "plan", entries });
+    } else if (part.type === "proposed_plan" && typeof part.markdown === "string" && part.status !== "cleared") items.push({ ...base, k: "text", text: part.markdown });
+    else if (part.type === "tool_call") items.push(...toolItem(part, base, live));
+    else if (part.type === "subagent_task") items.push({ ...base, k: "tool", kind: "delegate", title: oneLine(string(part.description) ?? string(part.summary) ?? "Subagent task", 120), status: part.status === "completed" ? "done" : part.status === "failed" ? "failed" : live ? "running" : "failed", ...(string(part.summary) && string(part.description) ? { output: tail(part.summary as string) } : {}) });
+    else if (part.type === "system_notice") {
+      failed ||= part.name === "chat_failed";
+      items.push(noticeItem(part, base));
+    } else if (part.type === "operation_completion") items.push({ ...base, k: "notice", ...completion(JSON.stringify(part)) });
+    else if (part.type === "operation_completion_batch") items.push({ ...base, k: "notice", tone: "done", text: `${number(part.memberCount) ?? "Some"} delegated tasks finished.` });
+  });
+  if (entry.role !== "assistant") return items;
+  const last = lastText >= 0 ? items[lastText] : undefined;
+  if (last?.k === "text") {
+    if (live) items[lastText] = { ...last, streaming: true };
+    else if (!last.final) items[lastText] = { ...last, final: true };
+  }
+  const ended = entry.finished === true || number(entry.endedAt) !== undefined;
+  if (!live && (ended || !newest)) {
+    const startedAt = number(entry.startedAt);
+    const endedAt = number(entry.endedAt);
+    const model = string(record(entry.modelInfo)?.name) ?? string(record(entry.modelInfo)?.modelId);
+    items.push({ id: `${turnId}:end`, turn, at: endedAt ?? at, k: "turn-end", outcome: failed ? "failed" : "completed", ...(startedAt !== undefined && endedAt !== undefined && endedAt > startedAt ? { durationMs: endedAt - startedAt } : {}), ...(model ? { model } : {}) });
+  }
   return items;
 }
 

@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import type { Item } from "../protocol.ts";
+import type { Item } from "../service/protocol.ts";
 import { age, duration, groupSessions } from "./format.ts";
-import { mergeItems, partsOf } from "./store.ts";
+import { createFixtureBackend } from "../service/fixture.ts";
+import { createLodyService } from "../service/service.ts";
+import { createLodyStore, mergeItems, partsOf } from "./store.ts";
 
 const text = (id: string, value: string): Item => ({ k: "text", id, turn: "t", at: 0, text: value });
 
@@ -42,4 +44,52 @@ test("groupSessions orders by what needs a person", () => {
   const groups = groupSessions([row("idle", "idle", false, 1), row("run", "running", false, 2), row("ask", "waiting", false, 3), row("new", "idle", true, 4), row("bad", "failed", false, 5)], "");
   expect(groups.map((g) => [g.id, g.rows.map((r) => r.id)])).toEqual([["waiting", ["bad", "ask"]], ["running", ["run"]], ["unread", ["new"]], ["recent", ["idle"]]]);
   expect(groupSessions([row("alpha", "idle"), row("beta", "idle")], "bet")[0]!.rows.map((r) => r.id)).toEqual(["beta"]);
+});
+
+describe("the store beside the service", () => {
+  const until = async (what: () => boolean) => {
+    for (let at = 0; at < 200 && !what(); at++) await new Promise((r) => setTimeout(r, 5));
+    expect(what()).toBe(true);
+  };
+
+  test("holds what the service has after changes to rows and to the open transcript", async () => {
+    const backend = createFixtureBackend({ now: 1_760_000_000_000 });
+    const service = createLodyService(backend);
+    const sizes: number[] = [];
+    const store = createLodyStore({
+      after: (seconds, run) => {
+        const timer = setTimeout(run, seconds * 1000);
+        return () => clearTimeout(timer);
+      },
+      async request(path, init) {
+        const url = new URL(path, "http://lody");
+        const answer = await service.handle({ method: init?.method ?? "GET", path: url.pathname, query: url.searchParams, body: new TextEncoder().encode(init?.body ?? "") });
+        if (url.pathname === "/sync") sizes.push(answer.body.length);
+        return { status: answer.status, json: JSON.parse(new TextDecoder().decode(answer.body)) };
+      },
+    });
+    const sorted = (rows: readonly { id: string }[]) => [...rows].sort((a, b) => a.id.localeCompare(b.id));
+    await until(() => store.snapshot() !== null);
+    const kept = store.session("s-long");
+    store.open("s-docs");
+    await until(() => (store.transcript()?.items.length ?? 0) > 0);
+
+    await store.act("/rename", { session: "s-chat", title: "Lifetimes" });
+    await until(() => store.session("s-chat")?.title === "Lifetimes");
+    expect(store.session("s-long")).toBe(kept);
+    expect(store.snapshot()!.workspaces.length).toBe(2);
+
+    await store.send({ session: "s-docs", text: "again" });
+    for (let turn = 0; turn < 12; turn++) {
+      backend.advance(800);
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    const want = (await backend.transcript("s-docs"))!;
+    await until(() => JSON.stringify(store.transcript()!.items) === JSON.stringify(want.items) && store.transcript()!.state === want.state);
+    expect(sorted(store.sessions())).toEqual(sorted((await backend.snapshot()).sessions));
+    // after the first two answers none carries the workspace or the transcript again
+    expect(Math.max(...sizes.slice(2))).toBeLessThan(sizes[0]! / 3);
+    store.stop();
+    service.close();
+  });
 });

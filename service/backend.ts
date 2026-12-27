@@ -18,7 +18,7 @@
 //  - An item keeps its id for its life. An item that did not change MAY be
 //    the same object as last time, which saves the service a comparison.
 
-import type { ActionResponse, CreateOptions, CreateRequest, Item, Link, MachineRow, MentionRow, SendRequest, SessionRow, SessionState, Snapshot, Transcript, WorkspaceRow } from "../protocol.ts";
+import type { ActionResponse, CreateOptions, CreateRequest, Item, Link, MachineRow, MentionRow, SendRequest, SessionRow, SessionState, Snapshot, Transcript, WorkspaceRow } from "./protocol.ts";
 
 /** A Snapshot without its revision: the service numbers it. */
 export type BackendSnapshot = Omit<Snapshot, "rev">;

@@ -8,7 +8,7 @@
 // the default button beside Cancel at its foot, is the theme's.
 import { createSignal, Show } from "solid-js";
 import { Picker, present, Text, TextEditor, VStack, type EditorHandle, type UI } from "@pocketjs/framework/ui";
-import type { CreateOptions } from "../protocol.ts";
+import type { CreateOptions } from "../service/protocol.ts";
 import type { AppState } from "./state.ts";
 
 export function presentCreate(ui: UI, app: AppState): void {

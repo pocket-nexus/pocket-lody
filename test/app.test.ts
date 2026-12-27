@@ -7,14 +7,14 @@
 // (rustup target wasm32-unknown-unknown). POCKET_LODY_SHOTS=<dir> writes PNGs.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { bootSim, buildGuest, fixtureServices, ROOT, type Guest, type Sim } from "../tools/sim.ts";
+import { bootSim, buildGuest, fixtureServices, ROOT, systemFont, type Guest, type Sim } from "../tools/sim.ts";
 
 const SHOTS = process.env.POCKET_LODY_SHOTS;
 let guest: Guest;
 const open: { close(): void }[] = [];
 
 beforeAll(async () => {
-  guest = await buildGuest();
+  [guest] = await Promise.all([buildGuest(), systemFont()]);
 }, 240_000);
 
 afterAll(() => {
@@ -22,10 +22,9 @@ afterAll(() => {
 });
 
 async function boot(size: [number, number] | null): Promise<Sim> {
-  // no glyphs service: text outside ASCII shows as dots, the same on every computer
   // each boot is a new device: nothing kept from the one before (app/main.tsx keeps its state on the realm)
   delete (globalThis as { __pocketLody?: unknown }).__pocketLody;
-  const services = await fixtureServices({ glyphs: false });
+  const services = await fixtureServices();
   open.push(services);
   const sim = await bootSim(guest, { size, globals: { __pocketWorkerChannels: services.bridge.channels }, busy: services.bridge.busy });
   await sim.run(90);
@@ -78,8 +77,7 @@ describe("a 640 x 360 touch surface with a pad (a window on a handheld)", () => 
     await sim.lift(100, 80, 420, 320);
     await sim.run(20);
     shot(sim, "split-dropped");
-    // the first row's title is Chinese: its mention shows as "@" and dots here
-    expect(sim.texts().some((line) => line.startsWith("@"))).toBe(true);
+    expect(sim.texts().some((line) => line.startsWith("@发布 0.9.0"))).toBe(true);
   });
 
   test("the pad: focus moves by direction, the menu lists the commands, a session is carried to the composer", async () => {
@@ -91,7 +89,8 @@ describe("a 640 x 360 touch surface with a pad (a window on a handheld)", () => 
     await sim.run(30);
     expect(has(sim, "COMMANDS")).toBe(true);
     expect(has(sim, "Mention in the Message")).toBe(true);
-    await sim.press("DOWN");
+    // past New Session, Filter Sessions and Show Archived
+    for (const button of ["DOWN", "DOWN", "DOWN"] as const) await sim.press(button);
     await sim.press("CIRCLE");
     await sim.run(30);
     expect(has(sim, "Drop here to mention it")).toBe(true);
@@ -204,7 +203,7 @@ describe("themes: the same application painted by another tradition", () => {
     // the View menu opens under its title and lists the commands that name it
     const view = sim.texts().indexOf("View");
     expect(view).toBeGreaterThanOrEqual(0);
-    await sim.tap(120, 30);
+    await sim.tap(57, 30);
     await sim.run(20);
     shot(sim, "theme-classic-menu");
     expect(sim.texts()).toContain("Refresh");
@@ -239,103 +238,48 @@ describe("themes: the same application painted by another tradition", () => {
   });
 });
 
-describe("text outside ASCII: the run-time faces, with a glyphs service", () => {
-  interface TextStats {
-    regular: { glyphs: number; requests: number; loads: number; evictions: number; failures: number };
-    bold: { glyphs: number; requests: number; loads: number; evictions: number; failures: number };
-    waitingFrames: number;
-    relayouts: number;
-  }
-  const text = () => (globalThis as unknown as { __pocketUIText: { stats(): TextStats; settled(): boolean } }).__pocketUIText;
-  const counts = () => {
-    const stats = text().stats();
-    return { requests: stats.regular.requests + stats.bold.requests, loads: stats.regular.loads + stats.bold.loads, glyphs: stats.regular.glyphs + stats.bold.glyphs, evictions: stats.regular.evictions + stats.bold.evictions, failures: stats.regular.failures + stats.bold.failures, waitingFrames: stats.waitingFrames, relayouts: stats.relayouts };
-  };
-  /** the stand-in glyphs service: a box for each character, the same on every computer (tools/glyphs-fake.ts) */
-  async function bootWithGlyphs(size: [number, number]) {
-    delete (globalThis as { __pocketLody?: unknown }).__pocketLody;
-    const services = await fixtureServices({ glyphs: "fake" });
-    open.push(services);
-    const sim = await bootSim(guest, { size, globals: { __pocketWorkerChannels: services.bridge.channels }, busy: services.bridge.busy });
-    await sim.run(90);
-    return { sim, glyphs: services.fakeGlyphs! };
-  }
+describe("text outside ASCII, from the device's system font", () => {
   const select = (id: string) => (globalThis as unknown as { __pocketLody: { select(id: string): void } }).__pocketLody.select(id);
-  const outside = (line: string) => [...line].map((ch) => ch.codePointAt(0)!).filter((cp) => cp >= 0x80);
+  /** The transcript's pixels: right of the list, between the title bar and the composer. */
+  const transcript = (sim: Sim): Buffer => {
+    const { width, rgba } = sim.world.pixels(sim.surface);
+    return Buffer.concat(Array.from({ length: 250 }, (_, row) => Buffer.from(rgba.subarray(((45 + row) * width + 210) * 4, ((45 + row) * width + 630) * 4))));
+  };
 
-  test("a line of Chinese and Latin is set by run: each script in its own face, no placeholder", async () => {
-    const { sim, glyphs } = await bootWithGlyphs([640, 360]);
+  test("a title in Chinese and Latin is one text", async () => {
+    const sim = await boot([640, 360]);
     await sim.tap(100, 80);
     await sim.run(60);
-    shot(sim, "text-runs");
-    // the session's title, "发布 0.9.0：等待确认推送 tag": the Chinese from the run-time face, the rest from the baked one beside it
-    expect(sim.texts()).toContain("：等待确认推送");
-    expect(sim.texts()).toContain(" tag");
-    expect(sim.texts().some((line) => line.includes("\u00b7"))).toBe(false);
-    expect(text().settled()).toBe(true);
-    // only the characters shown were asked for, each once, and printable ASCII once for each weight
-    expect(glyphs.log.repeats).toBe(0);
-    expect(glyphs.log.glyphs).toBe(glyphs.log.asked);
-    expect(counts().failures).toBe(0);
+    shot(sim, "text-title");
+    expect(sim.texts()).toContain("发布 0.9.0：等待确认推送 tag");
   });
 
   test("Chinese typed into the composer is drawn as it is typed, and sent as it was typed", async () => {
-    const { sim, glyphs } = await bootWithGlyphs([640, 360]);
+    const sim = await boot([640, 360]);
     await sim.tap(100, 170);
     await sim.run(60);
     await sim.tap(380, 320);
     await sim.run(6);
     await sim.type("重跑 fr_FR 的快照测试…");
-    await sim.run(12);
+    await sim.run(1);
     shot(sim, "text-composer");
-    // the field is one face, character for character: the run-time one once anything is outside ASCII
     expect(sim.texts()).toContain("重跑 fr_FR 的快照测试…");
-    for (const cp of outside("重跑的快照测试…")) expect(glyphs.sent(cp)).toBe(true);
-    expect(text().settled()).toBe(true);
     await sim.key("Enter");
     await sim.run(40);
-    // in the transcript it is a paragraph set by run
     expect(has(sim, "的快照测试…")).toBe(true);
-    expect(sim.texts().some((line) => line.includes("\u00b7"))).toBe(false);
   });
 
-  test("a long Chinese transcript scrolled up, down and up again: what was drawn once is never fetched, loaded or missing again", async () => {
-    const { sim, glyphs } = await bootWithGlyphs([640, 360]);
+  test("a long Chinese transcript is complete in the frame that first shows it", async () => {
+    const sim = await boot([640, 360]);
+    const end = "经有答案要好";
     select("s-review");
-    for (let i = 0; i < 300 && !(i > 4 && text().settled()); i++) await sim.run(1);
-    await sim.run(20);
-    expect(has(sim, "经有答案要好")).toBe(true);
-    /** Drag until the transcript's first or last line is painted; at every stop, what is painted is whole. */
-    const scroll = async (up: boolean, whole: boolean) => {
-      for (let i = 0; i < 60; i++) {
-        await sim.drag(420, up ? 70 : 240, 420, up ? 240 : 70, 8);
-        await sim.run(6);
-        const lines = sim.texts();
-        expect(lines.some((line) => line.includes("\u00b7"))).toBe(false);
-        if (whole) {
-          // every character on screen has its glyph: nothing waits, and nothing held was dropped
-          expect(text().settled()).toBe(true);
-          for (const line of lines) for (const cp of outside(line)) expect(glyphs.sent(cp)).toBe(true);
-        }
-        if (lines.some((line) => line.includes(up ? "下午的设计评审" : "经有答案要好"))) return;
-      }
-      throw new Error(`the transcript's ${up ? "start" : "end"} was not reached`);
-    };
-    // the first time up, older pages arrive and bring characters with them
-    await scroll(true, false);
-    for (let i = 0; i < 300 && !text().settled(); i++) await sim.run(1);
-    shot(sim, "text-review-top");
-    const seen = counts();
-    expect(seen.glyphs).toBeGreaterThan(700);
-    expect(seen.failures).toBe(0);
-    // from here on everything has been drawn once
-    await scroll(false, true);
-    await scroll(true, true);
-    await scroll(false, true);
-    await scroll(true, true);
-    shot(sim, "text-review-again");
-    expect(counts()).toEqual(seen);
-    expect(seen.evictions).toBe(0);
-    expect(glyphs.log.repeats).toBe(0);
-  }, 120_000);
+    for (let i = 0; i < 300 && !has(sim, end); i++) await sim.run(1);
+    expect(has(sim, end)).toBe(true);
+    const first = transcript(sim);
+    for (let i = 0; i < 60; i++) {
+      await sim.run(1);
+      expect(Buffer.compare(transcript(sim), first), `frame ${i + 2} differs from the first`).toBe(0);
+    }
+    shot(sim, "text-review");
+  }, 60_000);
 });

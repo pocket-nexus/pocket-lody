@@ -10,7 +10,6 @@
     "summary": "Your team's coding agents: read, steer and start their sessions.",
     "services": [
       "lody",
-      "glyphs",
       "store",
       "pointer"
     ],
