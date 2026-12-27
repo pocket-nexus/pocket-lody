@@ -1,6 +1,6 @@
 // The service's routes over the fixture driver.
 import { afterEach, describe, expect, test } from "bun:test";
-import { PROTOCOL, type ActionResponse, type CreateOptions, type Item, type MentionRow, type SyncResponse, type Transcript } from "../protocol.ts";
+import { PROTOCOL, type ActionResponse, type CreateOptions, type Item, type MentionRow, type SyncResponse, type Transcript } from "./protocol.ts";
 import { createFixtureBackend, FIXTURE_TURN_MS, type FixtureBackend } from "./fixture.ts";
 import { createLodyService, rankMentions, type LodyService } from "./service.ts";
 

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ActionResponse, SyncResponse } from "../protocol.ts";
+import type { ActionResponse, SyncResponse } from "./protocol.ts";
 import { createLodyProvider, loadConfig, locateCli, type LodyProvider } from "./provider.ts";
 import { LODY_VERSION, NODE_VERSION, setupTarget, type SetupDeps } from "./setup.ts";
 

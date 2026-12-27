@@ -17,7 +17,7 @@
 //
 // Both ends authenticate as serve.ts does: `Authorization: Bearer <key>`.
 
-import type { ActionResponse, CreateOptions, Item, Link, MentionRow } from "../protocol.ts";
+import type { ActionResponse, CreateOptions, Item, Link, MentionRow } from "./protocol.ts";
 import { Changes, refuse, type BackendChange, type BackendSnapshot, type BackendTranscript, type LodyBackend } from "./backend.ts";
 import { TranscriptLedger, type LodyServiceRequest, type LodyServiceResponse } from "./service.ts";
 

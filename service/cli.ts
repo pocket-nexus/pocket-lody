@@ -29,7 +29,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ActionResponse, CreateOptions, Item, Link, MachineRow, MentionRow, SessionRow } from "../protocol.ts";
+import type { ActionResponse, CreateOptions, Item, Link, MachineRow, MentionRow, SessionRow } from "./protocol.ts";
 import { Changes, OK, refuse, type BackendCreate, type BackendSend, type BackendSnapshot, type BackendTranscript, type LodyBackend, type MentionQuery } from "./backend.ts";
 import { qrRows } from "./qr.ts";
 import { capRows, cleanError, isSignedOutError, mapExportTranscript, mapHistory, mapMachines, mapProjects, mapRoles, mapSessionRow, loginFailure, mapWorkspaces, mentionText, oneLine, parseCliJson, parseLoginOutput, parseObserveLine, projectsOfSessions, sessionState, type CliAgent, type CliProject, type CliWorkspace, type Observed, type ObserveEvent } from "./cli-map.ts";

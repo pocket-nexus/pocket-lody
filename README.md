@@ -6,7 +6,18 @@
 
 The picture is the applet on its fixture data: an AYN Thor's upper display read back over adb, and PocketJS's simulator at 320×240 with touch and at 480×272 with buttons only.
 
-**Status: 0.2.** On an AYN Thor, with nothing running on a computer: the driver set up on the device, a real sign-in confirmed by the account's owner, the workspace's sessions, a session's transcript, a message typed and sent from the device and its agent's answer read there, the session archived with the pad; and the four themes changed with the pad. **The data path is slow**: each step is a cold run of the `lody` CLI under proot, 12 to 40 s on the Thor ([Limits](#limits)). Starting a session from the Thor did not work on the account it was tried on: the driver there listed no agent for the owner's own computer.
+**Status: 0.3, in development.** With 0.2, on an AYN Thor, with nothing running on a computer: the driver set up on the device, a real sign-in confirmed by the account's owner, the workspace's sessions, a session's transcript, a message typed and sent from the device and its agent's answer read there, the session archived with the pad; and the four themes changed with the pad. Each step there was a cold run of the `lody` CLI under proot, 12 to 40 s ([Limits](#limits)). Starting a session from the Thor did not work on the account it was tried on: the driver there listed no agent for the owner's own computer.
+
+## Start
+
+On a computer, once:
+
+```sh
+npx pocket-hub daemon start
+npx pocket-hub service install github:pocket-nexus/pocket-lody/service
+```
+
+[Pocket Hub](https://github.com/pocket-nexus/pocket-hub) then runs in the background, pairs devices, and keeps this service up beside it. The service follows the workspace with the runtime of the `lody` package, which Hub installs with it: neither Node nor the Lody app has to be there. Where the computer is signed in to Lody, that sign-in is used; where it is not, the applet shows a code and a QR code to sign in with. Install the applet on a paired device and open it.
 
 ## Themes
 
@@ -35,8 +46,7 @@ The pictures are the simulator at 640×360 on the fixture data. Classic is set i
 | Path | Contents |
 | --- | --- |
 | `app/` | The applet: `app.tsx` (the three panes and the commands), `sessions.tsx`, `session.tsx`, `items.tsx` (one transcript item as elements), `composer.tsx`, `info.tsx`, `create.tsx`, `link.tsx` (setting the device up and signing in: the page's QR code, the code, the countdown), `themes.ts`, `store.ts` (the workspace as the applet holds it), and `net.ts` (the worker's transport, from pocket-nexus/applets) |
-| `protocol.ts` | What the applet and the service say to each other |
-| `service/` | The `lody` companion service: `service.ts` (routes, revisions, the held request), and three drivers behind one interface (`backend.ts`): `fixture.ts`, `cli.ts`, `remote.ts`. `serve.ts` runs it as an HTTP server; `provider.ts` is its form inside omarchy-pocketd or Pocket Hub |
+| `service/` | The `lody` service, a package Pocket Hub installs as it is: `protocol.ts` (what the applet and the service say to each other), `service.ts` (routes, revisions, the held request), and four drivers behind one interface (`backend.ts`): `live.ts`, `fixture.ts`, `cli.ts`, `remote.ts`. `hub.ts` is its form in Pocket Hub, `provider.ts` inside omarchy-pocketd, and `serve.ts` runs it as an HTTP server |
 | `tools/` | `sim.ts` (the applet on PocketJS's simulation host on any surface, against the service in process; the runner is PocketJS's `tools/pocketui-sim.ts`), `build.ts` (the package for a host contract, by Pocket Shell's CLI), `setup.ts` (the `node_modules` links to the vendored PocketJS and Pocket Shell), `thor.ts` (build, push, open, capture, provision and call the service on a device over adb), `paths.ts` (where the dependencies are, alone or vendored) |
 | `vendor/` | `pocket-shell` (with the PocketJS it pins at `vendor/pocket-shell/vendor/pocketjs`) and `applets`, as submodules |
 | `test/app.test.ts` | The applet on three surfaces, driven by taps, drags, buttons and keys |
@@ -48,9 +58,10 @@ Lody has no HTTP API for sessions: a workspace is a set of Loro CRDT documents s
 ```
 applet (QuickJS)  ──  its worker's http node  ──  https://companion.pocket/lody/…
                                                         │
-                    omarchy-pocketd on the device, or Pocket Hub on a paired Mac
+                    Pocket Hub on a paired computer, or omarchy-pocketd on the device
                                                         │
                                    service  ──  a driver
+                                                             ├─ live     the lody package's runtime, kept running
                                                              ├─ cli      the lody CLI, as a subprocess
                                                              ├─ remote   a serve.ts on another computer
                                                              └─ fixture  an invented workspace
@@ -61,17 +72,22 @@ applet (QuickJS)  ──  its worker's http node  ──  https://companion.pock
 - **A message over one request's size goes up in parts** (`POST /draft?id=…&part=n`, 600 UTF-8 bytes each) that `/send` joins.
 - **The service projects.** A row or an item arrives as the applet draws it (a state, a title, a one-line detail), because the applet's realm is the slow end.
 
-`protocol.ts` is the whole contract.
+`service/protocol.ts` is the whole contract.
 
 ### The drivers
 
 | Driver | What it gives | Where it runs |
 | --- | --- | --- |
+| `live` | Everything the applet draws: sessions and their state, each turn as it is written with its tool calls, diffs, thoughts and plans, permission prompts and their answers, send, steer, stop, create, archive, rename, machines, agents and projects | Any computer with the `lody` package and a Bun or Node it runs on. The only driver of the Pocket Hub service |
 | `cli` | Workspaces, sessions with live state (one long-lived `lody session observe --follow`), each turn's text, send, create, stop, archive, rename. **No tool calls, thoughts, plans or permission prompts: `lody session history` carries the last visible text of a turn only**, and the CLI has no command that answers a permission. A waiting session says to answer in Lody on a phone or a computer. | Any computer with the `lody` CLI signed in and a Node it runs on (24.22.1 or later), or the handheld itself: the service fetches both into its store and signs the device in as a machine of its own ([below](#the-driver-on-the-device-itself)) |
 | `remote` | Whatever the far driver gives | A device whose daemon reaches a `serve.ts` on another computer |
 | `fixture` | Every item kind on invented data, and a simulated agent that answers a message over seven seconds | Tests, screenshots, a first look |
 
-Every CLI command starts cold, signs in and joins the workspace's documents before it answers. Measured on an M-series Mac against a workspace of 338 sessions: `session list` takes 5 to 8 s, `session history` 6 to 12 s, `session create` 23 s, `session chat` 21 s and `session archive` 13 s. The CLI has no mode that stays running for a client: its `observe --follow` reports a turn's state and never its text, and its MCP server speaks only to a Lody daemon's socket. So the `cli` driver hides what it can of that:
+**The `live` driver** (`live.ts`) starts one worker (`live-worker-source.ts`) that loads the `lody` package's own modules and keeps the workspace's documents open: Lody's servers push a change, the worker sends the turns that differ, and `/sync` answers. The functions it needs are found by the names the package's modules export them under, in 0.119 and in 0.125; when one is missing the link says which. Measured on an M-series Mac against a workspace of 835 sessions with the package's 0.125.1: the first sync 9.5 s, a later start 4 to 5 s, with the session list from the last run shown after 1.5 s; opening a session 0.05 to 0.5 s once it was synced and up to 2.7 s before. The worker takes 350 MB with that workspace and follows three sessions at a time. It writes no session's status when it closes one.
+
+It keeps a synced copy of its own. In Pocket Hub the account is `<data>/account` (`account.ts`): its sign-in is a link to the computer's `~/.lody` while that is signed in, and `/signout` is not offered for it; without one, a sign-in from the applet registers "Pocket Hub on <computer>" as a machine of the account.
+
+**The `cli` driver**: every CLI command starts cold, signs in and joins the workspace's documents before it answers. Measured on an M-series Mac against a workspace of 338 sessions: `session list` takes 5 to 8 s, `session history` 6 to 12 s, `session create` 23 s, `session chat` 21 s and `session archive` 13 s. The CLI has no mode that stays running for a client: its `observe --follow` reports a turn's state and never its text, and its MCP server speaks only to a Lody daemon's socket. So the `cli` driver hides what it can of that:
 
 - it keeps what it read, re-reads a session when `observe` says it changed, and re-reads an open working session as soon as 1.5 s after the last read ended;
 - a message is shown as sent the moment it is written, and marked failed if Lody refuses it;
@@ -79,9 +95,9 @@ Every CLI command starts cold, signs in and joins the workspace's documents befo
 - archiving, restoring and renaming move the row at once and are undone if Lody refuses;
 - a turn that ended stays "working" until a history read after its end is held, so the answer and the end arrive together.
 
-**Text in a working session is still 6 to 15 s behind**, and stays so until a driver reads the session's document itself.
+**Text in a working session is still 6 to 15 s behind** through this driver.
 
-The driver is chosen by `~/.local/share/omarchy-pocket/companion/services/lody/config.json` on the device:
+In Pocket Hub `config.json` in the service's data folder may name a `workspace` to open first, or `{ "driver": "fixture" }`. On a device with omarchy-pocketd the driver is chosen by `~/.local/share/omarchy-pocket/companion/services/lody/config.json` on the device:
 
 ```json
 { "driver": "remote", "url": "http://127.0.0.1:4317", "key": "…" }
@@ -93,7 +109,7 @@ The driver is chosen by `~/.local/share/omarchy-pocket/companion/services/lody/c
 
 `dataDir` gives the bridge an account of its own (a relative path is inside the service's store), which `/signout` may end; without it the driver uses the computer's own `~/.lody` and refuses to sign that out. `machineName` is the name a sign-in made here registers the device under. A fixture with `"start": "setup"` or `"signed-out"` begins where a device without an account does, to show the way in on sample data.
 
-With no file it is `cli` when a CLI and a Node are found, else `fixture`; on a Linux device the fixture then carries an offer to set the device up (`link.setup`). A driver that cannot start is not a crash: the applet's list pane says what is wrong, with the service's own sentence.
+With no file it is `live` when a CLI of a version it knows and a Node are found, `cli` when only an older one is, else `fixture`; on a Linux device the fixture then carries an offer to set the device up (`link.setup`). A driver that cannot start is not a crash: the applet's list pane says what is wrong, with the service's own sentence.
 
 ## On an AYN Thor
 
@@ -180,9 +196,10 @@ bun tools/thor.ts sh 'omarchy-shell pocket.input hold DOWN 3'
 
 ## Limits
 
-- **Through the `cli` driver a transcript is text.** Tool calls, diffs, plans and permission prompts are drawn (the fixture has all of them, and `test/app.test.ts` and the pictures show them) and wait for a driver that reads the session's CRDT document. Lody's mobile clients do that through a JSON contract over an embedded runtime (`cloud-runtime` in LodyAI/lody-android); hosting that runtime in the bridge is the next driver.
+- **Through the `cli` driver a transcript is text.** Tool calls, diffs, plans and permission prompts come with `live`.
+- **`live` uses functions the `lody` package does not document.** A version that moves or renames one stops the driver with a message that names it, so the Pocket Hub service pins the package's version.
 - **One test session exists in the real workspace**, titled as a test and archived. It was created, answered and followed up through the service on a Mac. On the Thor, signed in as a machine of its own, it was restored, read, sent one message from the composer (the agent's answer arrived), and archived from the command menu. Stopping a turn and renaming ran only against the fixture and a fake CLI that prints the real one's shapes.
-- **On the Thor every step waits for the CLI.** Measured there on a workspace of 150 listed sessions: the first list after choosing the workspace 75 s (later lists 13 s), a session's history 12 to 21 s, `session chat` 40 s (the message showed as delivered after 27 s and the answer after 45 s), archive 21 s, restore 20 s. One restore failed with the CLI's `Streams sync failed: network_error` and worked when asked again. A driver that keeps the workspace's documents open, instead of starting the CLI for each step, is what would change this.
+- **On the Thor every step waits for the CLI.** Measured there on a workspace of 150 listed sessions: the first list after choosing the workspace 75 s (later lists 13 s), a session's history 12 to 21 s, `session chat` 40 s (the message showed as delivered after 27 s and the answer after 45 s), archive 21 s, restore 20 s. One restore failed with the CLI's `Streams sync failed: network_error` and worked when asked again.
 - **A message just sent can show twice for some seconds** through the `cli` driver, until the history read that carries it replaces the one shown at once.
 - **Starting a session needs an agent the driver can name for the chosen machine.** `lody machine list --include-agents`, run as the Thor, gave agents for other people's machines and none for the owner's computer, so New Session had no agent to offer there.
 - **A host without a system font draws a box for each character outside ASCII.** Pocket Shell's Tab5 firmware has one; Omarchy Pocket has none yet.
@@ -191,4 +208,4 @@ bun tools/thor.ts sh 'omarchy-shell pocket.input hold DOWN 3'
 
 ## License
 
-The applet imports pocket-nexus/applets' `lib/net.ts` and `lib/net-worker.ts`, which are GPL-3.0-or-later, so the applet's package is distributed under those terms. So this repository is GPL-3.0-or-later ([LICENSE](LICENSE)). PocketUI (part of PocketJS, MIT) imports nothing from there, and `service/` imports neither; `service/qr.ts` is PocketJS's encoder (MIT), copied with its notice. Lody is LodyAI's; this is an independent client that talks to it through its published command-line tool. `icon.png` is derived from Lody's jellyfish logo, a mark of LodyAI that the GPL grant does not cover; it is Pocket Shell's `ui/art/icons/lody-64@2x.png`.
+The applet imports pocket-nexus/applets' `lib/net.ts` and `lib/net-worker.ts`, which are GPL-3.0-or-later, so the applet's package is distributed under those terms. So this repository is GPL-3.0-or-later ([LICENSE](LICENSE)). PocketUI (part of PocketJS, MIT) imports nothing from there, and `service/` imports neither; `service/qr.ts` is PocketJS's encoder (MIT), copied with its notice. Lody is LodyAI's; this is an independent client that talks to it through its published npm package. `icon.png` is derived from Lody's jellyfish logo, a mark of LodyAI that the GPL grant does not cover; it is Pocket Shell's `ui/art/icons/lody-64@2x.png`.

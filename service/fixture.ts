@@ -9,7 +9,7 @@
 // the real clock. Nothing is random, so the same `now` and the same calls
 // give the same bytes.
 
-import type { ActionResponse, AskOption, CreateOptions, Item, Link, MentionRow, SessionRow, SessionState } from "../protocol.ts";
+import type { ActionResponse, AskOption, CreateOptions, Item, Link, MentionRow, SessionRow, SessionState } from "./protocol.ts";
 import { Changes, OK, refuse, type BackendCreate, type BackendSend, type BackendSnapshot, type BackendTranscript, type LodyBackend, type MentionQuery } from "./backend.ts";
 import { qrRows } from "./qr.ts";
 import { AGENTS, FILES, MACHINES, ME, PROJECTS, ROLES, STREAM_TAIL, WORKSPACES, buildFixture, oneLine, previewOf } from "./fixture-data.ts";

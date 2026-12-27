@@ -8,7 +8,7 @@
 // in process. Time is given too (`after`), because the applet's realm has no
 // timers and its clock stops while its window is off screen.
 import { batch, createSignal, type Accessor } from "solid-js";
-import type { ActionResponse, CreateOptions, CreateRequest, Item, Link, MentionRow, SendRequest, SessionRow, SessionState, Snapshot, SyncResponse, Transcript } from "../protocol.ts";
+import type { ActionResponse, CreateOptions, CreateRequest, Item, Link, MentionRow, SendRequest, SessionRow, SessionState, Snapshot, SyncResponse, Transcript } from "../service/protocol.ts";
 
 export interface Transport {
   request(path: string, init?: { method?: "GET" | "POST"; body?: string; type?: string; timeoutMs?: number }): Promise<{ status: number; json: unknown }>;

@@ -1,7 +1,7 @@
 // The remote driver against a serve.ts in this process: a handheld's service
 // over a bridge on another computer, with the fixture as that bridge's driver.
 import { afterEach, describe, expect, test } from "bun:test";
-import type { ActionResponse, Item, SyncResponse, Transcript } from "../protocol.ts";
+import type { ActionResponse, Item, SyncResponse, Transcript } from "./protocol.ts";
 import type { BackendChange } from "./backend.ts";
 import { createFixtureBackend, FIXTURE_TURN_MS, type FixtureBackend } from "./fixture.ts";
 import { createRemoteBackend } from "./remote.ts";

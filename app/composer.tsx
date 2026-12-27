@@ -8,7 +8,7 @@
 // one character from then on.
 import { createEffect, createSignal, For, on, onCleanup, Show } from "solid-js";
 import { Button, Divider, HStack, Text, TextEditor, useUI, VStack, type EditorHandle, type EditorSnapshot, type Instance, type UIElement } from "@pocketjs/framework/ui";
-import type { MentionRow } from "../protocol.ts";
+import type { MentionRow } from "../service/protocol.ts";
 import type { AppState } from "./state.ts";
 
 const KIND_LABEL: Record<MentionRow["kind"], string> = { session: "Session", file: "File", role: "Role" };

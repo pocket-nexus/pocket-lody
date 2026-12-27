@@ -1,4 +1,4 @@
-// pocket-lody/protocol.ts — what the applet and the `lody` companion service
+// pocket-lody/service/protocol.ts — what the applet and the `lody` companion service
 // say to each other. The service (pocket-lody/service) projects a Lody
 // workspace into rows the applet draws as they are: the applet's realm is
 // QuickJS on a handheld, so it sorts, groups and lays out and does not join

@@ -16,12 +16,13 @@
 //    write directly on the open LoroDocumentManager in milliseconds.
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { ActionResponse, CreateOptions, Item, Link, MachineRow, MentionRow, SessionRow, SessionState } from "../protocol.ts";
+import type { ActionResponse, CreateOptions, Item, Link, MachineRow, MentionRow, SessionRow, SessionState } from "./protocol.ts";
 import { Changes, OK, refuse, type BackendCreate, type BackendSend, type BackendSnapshot, type BackendTranscript, type LodyBackend, type MentionQuery } from "./backend.ts";
-import { capRows, cleanError, isSignedOutError, mapExportTranscript, mapMachines, mapProjects, mapRoles, mapSessionRow, mapWorkspaces, mentionText, oneLine, projectsOfSessions, sessionState, type CliAgent, type CliProject, type CliWorkspace } from "./cli-map.ts";
+import { capRows, cleanError, isSignedOutError, mapExportTranscript, mapMachines, mapProjects, mapRoles, mapSessionRow, mapWorkspaces, mentionText, oneLine, projectsOfSessions, sessionState, type TurnItems, type CliAgent, type CliProject, type CliWorkspace } from "./cli-map.ts";
+import { isLinked, linkAccount } from "./account.ts";
 import { LIVE_WORKER_SOURCE } from "./live-worker-source.ts";
 import { qrRows } from "./qr.ts";
 
@@ -42,6 +43,8 @@ export interface LiveConfig {
   cacheDir?: string;
   /** Maximum sessions carried in a snapshot */
   sessionLimit?: number;
+  /** A Lody folder whose sign-in `dataDir` uses while it has none of its own (account.ts) */
+  signInOf?: string;
   /** Allow /signout even when using the default ~/.lody dataDir */
   allowSignOut?: boolean;
   /** Open a device sign-in URL directly on this device (e.g., Android WebView) */
@@ -82,6 +85,8 @@ interface SessionStateCache {
   meta?: Json;
   touchedAt: number;
   opened: boolean;
+  /** the turns by the ids the worker gives them */
+  byId: Map<string, Json>;
 }
 
 interface LocalSend {
@@ -97,7 +102,8 @@ export function createLiveBackend(config: LiveConfig): LodyBackend {
   const cacheDir = config.cacheDir ?? join(tmpdir(), "pocket-lody-live");
   const statePath = join(cacheDir, "state.json");
   const workerPath = join(cacheDir, "live-worker.mjs");
-  const ownAccount = Boolean(config.dataDir || config.allowSignOut);
+  // a sign-in that is a link is the computer's, and not this bridge's to end
+  const ownAccount = () => Boolean(config.dataDir || config.allowSignOut) && !isLinked(dataDir);
   const entryScript = typeof config.cli === "string" ? config.cli : config.cli[0]!;
   const distDir = dirname(entryScript);
 
@@ -113,6 +119,7 @@ export function createLiveBackend(config: LiveConfig): LodyBackend {
   const metas = new Map<string, Json>();
   const patches = new Map<string, { fields: Json; at: number }>();
   const transcripts = new Map<string, SessionStateCache>();
+  const mapped: TurnItems = new WeakMap();
   const locals = new Map<string, LocalSend[]>();
   let localSeq = 0;
 
@@ -137,14 +144,16 @@ export function createLiveBackend(config: LiveConfig): LodyBackend {
     } catch {}
   }
 
-  function accountStamp(): number {
+  /** The sign-in file's text, "" without one. */
+  function signInText(): string {
     try {
-      return statSync(join(dataDir, "credentials.json")).mtimeMs;
+      if (config.signInOf) linkAccount(dataDir, config.signInOf);
+      return readFileSync(join(dataDir, "credentials.json"), "utf8");
     } catch {
-      return 0;
+      return "";
     }
   }
-  let lastCredStamp = accountStamp();
+  let lastSignIn = signInText();
 
   function readAccountMeta(): boolean {
     try {
@@ -179,7 +188,7 @@ export function createLiveBackend(config: LiveConfig): LodyBackend {
     ...(signin?.qr ? { qr: signin.qr } : {}),
     ...(signin?.expiresAt ? { expiresAt: signin.expiresAt } : {}),
     ...(phase !== "ready" && config.machineName ? { machine: config.machineName } : {}),
-    ...(ownAccount ? { ownAccount: true } : {}),
+    ...(ownAccount() ? { ownAccount: true } : {}),
     ...(detail ? { detail } : {}),
   });
 
@@ -266,7 +275,7 @@ export function createLiveBackend(config: LiveConfig): LodyBackend {
         if (msg.signedIn !== true) {
           phase = signin ? "signing-in" : "signed-out";
           detail =
-            ownAccount && config.machineName
+            ownAccount() && config.machineName
               ? `${config.machineName} is not signed in to Lody. Sign in to see your sessions.`
               : "This bridge is not signed in to Lody. Sign in here to connect your workspace.";
           workspaces = [];
@@ -328,7 +337,15 @@ export function createLiveBackend(config: LiveConfig): LodyBackend {
       case "transcript": {
         const sid = typeof msg.sessionId === "string" ? msg.sessionId : "";
         if (!sid) return;
-        const turns = Array.isArray(msg.turns) ? (msg.turns as Json[]) : [];
+        // The worker sends the turns that changed, and the ids of all of them.
+        const known = transcripts.get(sid)?.byId;
+        const changed = new Map(Array.isArray(msg.changed) ? (msg.changed as [string, Json][]) : []);
+        const byId = new Map<string, Json>();
+        for (const id of Array.isArray(msg.ids) ? (msg.ids as string[]) : []) {
+          const turn = changed.get(id) ?? known?.get(id);
+          if (turn) byId.set(id, turn);
+        }
+        const turns = [...byId.values()];
         const total = typeof msg.total === "number" ? msg.total : turns.length;
         const hasMore = msg.hasMore === true;
         const meta = msg.meta && typeof msg.meta === "object" ? (msg.meta as Json) : undefined;
@@ -342,10 +359,16 @@ export function createLiveBackend(config: LiveConfig): LodyBackend {
           meta: meta ?? prev?.meta,
           touchedAt: Date.now(),
           opened: true,
+          byId,
         });
         settleLocals(sid, turns);
         changes.session(sid);
         changes.snapshot();
+        break;
+      }
+      case "closed": {
+        // The worker follows a few sessions at a time; this one is asked for again when it is shown.
+        if (typeof msg.sessionId === "string") transcripts.delete(msg.sessionId);
         break;
       }
       case "signin": {
@@ -359,7 +382,7 @@ export function createLiveBackend(config: LiveConfig): LodyBackend {
           changes.snapshot();
         } else if (msg.phase === "completed") {
           signin = undefined;
-          lastCredStamp = accountStamp();
+          lastSignIn = signInText();
           readAccountMeta();
           changes.snapshot();
         } else if (msg.phase === "failed") {
@@ -404,18 +427,24 @@ export function createLiveBackend(config: LiveConfig): LodyBackend {
     child = proc;
     log(`lody live: worker spawned (pid ${proc.pid})`);
 
-    let stdoutBuf = "";
+    // One message a line; a session of long turns is many megabytes in one.
+    let parts: string[] = [];
     proc.stdout!.setEncoding("utf8").on("data", (chunk: string) => {
-      stdoutBuf += chunk;
-      for (let nl = stdoutBuf.indexOf("\n"); nl >= 0; nl = stdoutBuf.indexOf("\n")) {
-        const line = stdoutBuf.slice(0, nl).trim();
-        stdoutBuf = stdoutBuf.slice(nl + 1);
+      const lines = chunk.split("\n");
+      parts.push(lines[0]!);
+      for (let at = 1; at < lines.length; at++) {
+        const line = parts.join("");
+        parts = [lines[at]!];
         if (!line.startsWith("{")) continue;
+        let message: Json;
         try {
-          handleWorkerMessage(JSON.parse(line) as Json);
-        } catch {}
+          message = JSON.parse(line) as Json;
+        } catch {
+          log(`lody live: a message of ${line.length} bytes could not be read`);
+          continue;
+        }
+        handleWorkerMessage(message);
       }
-      if (stdoutBuf.length > 8 * 1024 * 1024) stdoutBuf = "";
     });
 
     let stderrBuf = "";
@@ -488,16 +517,14 @@ export function createLiveBackend(config: LiveConfig): LodyBackend {
     return bootPromise;
   }
 
-  // Watch for external credential changes & automatically recover when network returns
+  // Follow a sign-in, sign-out or change of account made outside, and recover when the network returns
   const credWatch = setInterval(() => {
     if (closed || !workerReady) return;
-    const stamp = accountStamp();
-    if (stamp !== lastCredStamp && stamp > 0) {
-      lastCredStamp = stamp;
-      if (phase !== "ready" && !bootPromise) {
-        log("lody live: detected updated credentials, connecting");
-        void triggerBoot();
-      }
+    const signIn = signInText();
+    if (signIn !== lastSignIn && !bootPromise) {
+      lastSignIn = signIn;
+      log("lody live: the account's sign-in changed, connecting");
+      void triggerBoot();
       return;
     }
     if (phase === "unavailable" && !bootPromise && Date.now() - lastBootAttempt > 10_000) {
@@ -566,6 +593,7 @@ export function createLiveBackend(config: LiveConfig): LodyBackend {
         ownerId: typeof meta?.userId === "string" ? meta.userId : undefined,
         busy,
       },
+      mapped,
     );
     const mine = locals.get(sessionId) ?? [];
     for (const local of mine) {
@@ -617,10 +645,10 @@ export function createLiveBackend(config: LiveConfig): LodyBackend {
       activeSessionId = sessionId;
       let cached = transcripts.get(sessionId);
       if (!cached) {
-        cached = { turns: [], total: 0, hasMore: false, limit: INITIAL_TURN_LIMIT, meta, touchedAt: Date.now(), opened: false };
+        cached = { turns: [], total: 0, hasMore: false, limit: INITIAL_TURN_LIMIT, meta, touchedAt: Date.now(), opened: false, byId: new Map() };
         transcripts.set(sessionId, cached);
         // Trigger live CRDT doc open & subscribe in worker!
-        void rpc("openSession", { sessionId, limit: cached.limit }).catch((error) => {
+        void rpc("openSession", { sessionId, limit: cached.limit, whole: true }).catch((error) => {
           log(`lody live openSession(${sessionId}): ${(error as Error).message}`);
         });
         // Wait up to 4s for first cached/synced payload so opening a session jumps straight to its transcript
@@ -912,10 +940,10 @@ export function createLiveBackend(config: LiveConfig): LodyBackend {
         void rpc("cancelSignin").catch(() => {});
         return OK;
       }
-      if (!ownAccount) return refuse("Sign out from Lody on the computer that holds this account.");
+      if (!ownAccount()) return refuse("Sign out from Lody on the computer that holds this account.");
       try {
         await rpc("signout", { clearCredentials: true });
-        lastCredStamp = accountStamp();
+        lastSignIn = ""; // the computer's, if it has one, is news again
         return OK;
       } catch (error) {
         return refuse(cleanError((error as Error).message));

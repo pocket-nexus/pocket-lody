@@ -2,7 +2,7 @@
 // what needs a person first (format.ts groupSessions).
 import { createMemo, Match, onCleanup, Show, Switch, type Accessor } from "solid-js";
 import { Bar, Button, Card, Feed, HStack, Placeholder, Row, Section, StatusDot, Text, useCommands, useUI, VStack, type Command, type Instance, type UIElement } from "@pocketjs/framework/ui";
-import type { SessionRow } from "../protocol.ts";
+import type { SessionRow } from "../service/protocol.ts";
 import { age, groupSessions, sessionDetail, STATE_TONE } from "./format.ts";
 import type { AppState } from "./state.ts";
 

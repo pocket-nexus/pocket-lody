@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { Item } from "../protocol.ts";
+import type { Item } from "../service/protocol.ts";
 import { age, duration, groupSessions } from "./format.ts";
 import { mergeItems, partsOf } from "./store.ts";
 

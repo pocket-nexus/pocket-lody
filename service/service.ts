@@ -1,5 +1,5 @@
 // pocket-lody/service/service.ts — the `lody` companion service's routes
-// (../protocol.ts) over a driver (backend.ts).
+// (./protocol.ts) over a driver (backend.ts).
 //
 // The service owns what the transport forces on the applet's side of the
 // contract and a driver should not care about:
@@ -18,7 +18,7 @@
 //
 // Every failure is JSON `{ok: false, error}` with a sentence for a person.
 
-import { PROTOCOL, type ActionResponse, type CreateRequest, type Item, type MentionRow, type SendRequest, type SessionRow, type Snapshot, type SyncResponse, type Transcript } from "../protocol.ts";
+import { PROTOCOL, type ActionResponse, type CreateRequest, type Item, type MentionRow, type SendRequest, type SessionRow, type Snapshot, type SyncResponse, type Transcript } from "./protocol.ts";
 import type { BackendChange, BackendTranscript, LodyBackend } from "./backend.ts";
 
 export interface LodyServiceRequest {

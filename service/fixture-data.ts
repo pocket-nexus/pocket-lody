@@ -4,7 +4,7 @@
 // requests and conversations do not exist. The data is built from a start
 // time, so the same `now` gives the same bytes.
 
-import type { AskOption, DiffFile, Item, MachineRow, MentionRow, SessionRow, SessionState, ToolKind, ToolStatus, WorkspaceRow } from "../protocol.ts";
+import type { AskOption, DiffFile, Item, MachineRow, MentionRow, SessionRow, SessionState, ToolKind, ToolStatus, WorkspaceRow } from "./protocol.ts";
 
 export const ME = { name: "林夏", email: "linxia@lantern.example" };
 export const WORKSPACES: WorkspaceRow[] = [

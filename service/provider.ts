@@ -31,7 +31,7 @@ import { createLiveBackend, supportsLiveDriver, type LiveConfig } from "./live.t
 import { createRemoteBackend } from "./remote.ts";
 import { createLodyService, type LodyService } from "./service.ts";
 import { installCli, setupTarget, SetupError, systemDeps, type SetupDeps } from "./setup.ts";
-import type { Link } from "../protocol.ts";
+import type { Link } from "./protocol.ts";
 
 // --- the companion's shapes, as much of them as this provider uses ------------
 

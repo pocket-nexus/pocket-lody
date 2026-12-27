@@ -1,7 +1,8 @@
 // pocket-lody/service/live-worker-source.ts — self-contained Node ESM worker
 // script that keeps ONE persistent LoroDocumentManager open inside the
-// installed `lody` package (0.119+), subscribing directly to Loro Streams
-// WebSocket + local SQLite/Roost cache + ephemeral presence.
+// installed `lody` package (tried with 0.119.0 and 0.125.1), subscribing
+// directly to Loro Streams WebSocket + local SQLite/Roost cache + ephemeral
+// presence.
 //
 // Embedded as a string so `bun build` (omarchy-pocketd.js) carries it without
 // extra asset wiring; `service/live.ts` writes it to `${cacheDir}/live-worker.mjs`
@@ -42,91 +43,89 @@ try {
   dns.setDefaultResultOrder("ipv4first");
 } catch {}
 
-function findModule(prefix, dir = distDir) {
-  const file = readdirSync(dir).find((name) => name.startsWith(prefix) && name.endsWith(".js"));
-  if (!file) throw new Error("Missing module " + prefix + " in " + dir);
-  return pathToFileURL(join(dir, file)).href;
+// The package has no public module for this, and a release moves its functions
+// between chunks. Its chunks keep their names, though: every one ends with
+// "export { <name> as <alias>, ... }", and the entry imports what it uses by
+// the same names. A name is looked up there, so only its removal or a change
+// of what it does breaks this worker; the service pins the version it was
+// tested with.
+const url = (file) => pathToFileURL(join(distDir, file)).href;
+const exported = new Map();
+const texts = new Map();
+const pairs = (list) => list.split(",").map((part) => /^\s*([\w$]+)(?:\s+as\s+([\w$]+))?\s*$/.exec(part)).filter(Boolean);
+for (const file of readdirSync(distDir)) {
+  if (!file.endsWith(".js") || file === "index.js") continue;
+  const text = readFileSync(join(distDir, file), "utf8");
+  texts.set(file, text);
+  const at = text.lastIndexOf("\nexport {");
+  if (at < 0) continue;
+  for (const [, name, alias] of pairs(text.slice(at + 9, text.indexOf("}", at)))) {
+    if (!exported.has(name)) exported.set(name, { file, alias: alias ?? name });
+  }
+}
+// what the entry calls merge, provide, succeed and sync comes from its bundled library
+const imported = new Map();
+for (const [, list, file] of readFileSync(join(distDir, "index.js"), "utf8").matchAll(/^import \{([^}]*)\} from "\.\/([^"]+)";/gm)) {
+  for (const [, alias, name] of pairs(list)) imported.set(name ?? alias, { file, alias });
 }
 
-function findFn(mod, name) {
-  return Object.values(mod).find((value) => typeof value === "function" && value.name === name);
+async function from(table, name, needed = true) {
+  const at = table.get(name);
+  if (at) return (await import(url(at.file)))[at.alias];
+  // 0.119 exports a few only as members of a module's namespace object
+  for (const [file, text] of texts) {
+    if (table !== exported || !text.includes("function " + name + "(")) continue;
+    for (const value of Object.values(await import(url(file)))) if (value && typeof value === "object" && typeof value[name] === "function") return value[name];
+  }
+  if (needed) throw new Error("this version of the lody package has no " + name);
+  return undefined;
+}
+async function lib(names, needed = true) {
+  return Object.fromEntries(await Promise.all(names.split(" ").map(async (name) => [name, await from(exported, name, needed)])));
 }
 
-function findNs(mod, key) {
-  return Object.values(mod).find((value) => value && typeof value === "object" && key in value);
+let L;
+let presenceApp;
+try {
+  L = {
+    ...(await lib(
+      "LoroDocumentManager listWorkspacesForToken listMergedAgentConfigs subscribeSessionChanges createCommandSessionHistoryFactory " +
+      "createCloudStreamsTokenPort createCloudBillingPort getAuthContextOrThrow listAliveSessionMetas listAliveDocMetas " +
+      "syncWorkspaceMetaForRead syncDocForRead ensureWorkspaceMetaSynced sendSessionChatResult createSessionResult cancelSessionTurn " +
+      "runSessionOperationWithSyncedMetadata assertSessionManagementAccess isMachineDocRoomId getSessionRoomId getSessionIdFromRoomId " +
+      "isSessionDocRoomId getMachineFlockDocId readMachineFlockRowsFromFlock getMachineFlockLocalProjects isLoroRepoDocDeleted " +
+      "AuthClient getLogger toShared LoginShellCacheLive LoginShellCacheReporter loginShellEnvLayer bindLoginShellCacheLegacy " +
+      "makeCliPresenceApplication"
+    )),
+    ...(await lib(
+      "createSessionBackend loadWorkspaceAgentRoleCatalog getCredentialsFilePath loadEnv installCliHttpGlobalDispatcher " +
+      "closeLoginShellApplicationLegacy LODY_AUTH_URL LODY_AUTH_SITE_URL",
+      false
+    )),
+  };
+  // The entry's own setup (dist/index.js), without its commands.
+  const [merge, provide, succeed, sync] = await Promise.all(["merge", "provide", "succeed", "sync"].map((name) => from(imported, name)));
+  L.loadEnv?.();
+  L.logger = L.getLogger("pocket-lody-live");
+  L.installCliHttpGlobalDispatcher?.({ logger: L.logger });
+  const shellCache = L.LoginShellCacheLive.pipe(provide(merge(L.loginShellEnvLayer(L.toShared()), succeed(L.LoginShellCacheReporter, () => sync(() => {})))));
+  presenceApp = L.makeCliPresenceApplication(shellCache, L.logger);
+  L.bindLoginShellCacheLegacy(presenceApp);
+} catch (error) {
+  emit({ event: "fatal", error: "The Lody package on this computer cannot be used: " + (error?.message ?? String(error)) + "." });
+  process.exit(1);
 }
-
-const [crMod, sessMod, wsMod, accMod, authMod, httpMod, procMod, presAppMod, loginEnvMod, effMod, constMod] = await Promise.all([
-  import(findModule("command-runtime-")),
-  import(findModule("session-")),
-  import(findModule("loro-streams-websocket-")),
-  import(findModule("access-")),
-  import(findModule("auth-")),
-  import(findModule("http-transport-")),
-  import(findModule("process-options-")),
-  import(findModule("cli-presence-application-")),
-  import(findModule("login-shell-env-")),
-  import(findModule("vendor-effect-", join(distDir, "chunks"))),
-  import(findModule("const-")),
-]);
-
-const crNs = findNs(crMod, "withWorkspaceManager");
-const cliPortNs = findNs(crMod, "createCloudStreamsTokenPort");
-const sessNs = findNs(sessMod, "sendSessionChatResult");
-
-const LoroDocumentManager = findFn(crMod, "LoroDocumentManager");
-const listWorkspacesForToken = findFn(crMod, "listWorkspacesForToken");
-const listMergedAgentConfigs = findFn(crMod, "listMergedAgentConfigs");
-const subscribeSessionChanges = findFn(crMod, "subscribeSessionChanges");
-const createSessionBackend = findFn(crMod, "createSessionBackend");
-
-const isMachineDocRoomId = findFn(wsMod, "isMachineDocRoomId");
-const getSessionRoomId = findFn(wsMod, "getSessionRoomId");
-const getSessionIdFromRoomId = findFn(wsMod, "getSessionIdFromRoomId");
-const isSessionDocRoomId = findFn(wsMod, "isSessionDocRoomId");
-
-const getMachineFlockDocId = findFn(accMod, "getMachineFlockDocId");
-const readMachineFlockRowsFromFlock = findFn(accMod, "readMachineFlockRowsFromFlock");
-const getMachineFlockLocalProjects = findFn(accMod, "getMachineFlockLocalProjects");
-const isLoroRepoDocDeleted = findFn(accMod, "isLoroRepoDocDeleted");
-
-const loadWorkspaceAgentRoleCatalog = findFn(sessMod, "loadWorkspaceAgentRoleCatalog");
-const AuthClient = findFn(authMod, "AuthClient");
-const getCredentialsFilePath = findFn(authMod, "getCredentialsFilePath");
-
-const getLogger = findFn(procMod, "getLogger");
-const toShared = findFn(procMod, "toShared");
-const loadEnv = findFn(constMod, "loadEnv");
-const installCliHttpGlobalDispatcher = findFn(httpMod, "installCliHttpGlobalDispatcher");
-const loginShellEnvLayer = findFn(httpMod, "loginShellEnvLayer");
-const bindLoginShellCacheLegacy = findFn(loginEnvMod, "bindLoginShellCacheLegacy");
-const closeLoginShellApplicationLegacy = findFn(loginEnvMod, "closeLoginShellApplicationLegacy");
-const makeCliPresenceApplication = presAppMod.makeCliPresenceApplication;
-
-loadEnv?.();
-const logger = getLogger("pocket-lody-live");
-installCliHttpGlobalDispatcher?.({ logger });
-
-// Bootstrap Presence application owner (mirrors lody dist/index.js)
-const shellCache = httpMod.L.pipe(
-  effMod.cb(
-    effMod.ca(
-      loginShellEnvLayer(toShared()),
-      effMod.s(httpMod.e, () => effMod.b(() => {}))
-    )
-  )
-);
-const presenceApp = makeCliPresenceApplication(shellCache, logger);
-bindLoginShellCacheLegacy?.(presenceApp);
-
-const authBaseUrl = constMod.L ?? process.env.LODY_AUTH_URL ?? "https://convex.lody.ai";
-const authSiteUrl = constMod.a ?? process.env.LODY_AUTH_SITE_URL ?? "https://backend.lody.ai";
+const { logger } = L;
+// loadEnv() decides these, so they are read after it
+const authBaseUrl = (await from(exported, "LODY_AUTH_URL", false)) ?? process.env.LODY_AUTH_URL ?? "https://convex.lody.ai";
+const authSiteUrl = (await from(exported, "LODY_AUTH_SITE_URL", false)) ?? process.env.LODY_AUTH_SITE_URL ?? "https://backend.lody.ai";
+texts.clear();
 
 // ---------------------------------------------------------------------------
 // Live Workspace State
 // ---------------------------------------------------------------------------
 
-const MAX_OPEN_SESSIONS = 4;
+const MAX_OPEN_SESSIONS = 3;
 let auth = null;
 let workspaces = [];
 let activeWorkspace = null;
@@ -143,12 +142,12 @@ let projectCache = [];
 let roleCache = [];
 let onlineSet = new Set();
 
-/** @type {Map<string, { sessionId: string, doc: any, unsub: (() => void) | null, timer: any, limit: number, lastAccess: number, syncing: boolean }>} */
+/** @type {Map<string, { sessionId: string, doc: any, unsub: (() => void) | null, timer: any, limit: number, lastAccess: number, syncing: boolean, sent: Map<string, string> | null }>} */
 const openSessions = new Map();
 
 function readAuthSafe() {
   try {
-    return crNs.getAuthContextOrThrow("pocket-lody");
+    return L.getAuthContextOrThrow("pocket-lody");
   } catch {
     return null;
   }
@@ -167,7 +166,7 @@ function scheduleSessionsEmit(delayMs = 150) {
 async function emitSessions() {
   if (!manager || closing) return;
   try {
-    const rows = await crNs.listAliveSessionMetas(manager);
+    const rows = await L.listAliveSessionMetas(manager);
     const sessions = rows.map((entry) => entry.meta);
     emit({ event: "sessions", workspaceId: activeWorkspace?.id, sessions });
   } catch (error) {
@@ -175,10 +174,20 @@ async function emitSessions() {
   }
 }
 
+// A sync brings a change per machine and field; the catalog is read once for all.
+let catalogDebounce = null;
+function scheduleCatalogEmit() {
+  if (catalogDebounce || closing || !manager) return;
+  catalogDebounce = setTimeout(() => {
+    catalogDebounce = null;
+    void emitMachinesAndCatalog(false);
+  }, 400);
+}
+
 async function emitMachinesAndCatalog(syncFlocks = false) {
   if (!manager || !activeWorkspace || closing) return;
   try {
-    const rawMachines = (await crNs.listAliveDocMetas(manager, isMachineDocRoomId)).map((entry) => entry.meta);
+    const rawMachines = (await L.listAliveDocMetas(manager, L.isMachineDocRoomId)).map((entry) => entry.meta);
     const presenceStates = manager.getPresenceStates?.();
     if (presenceStates) {
       const view = await manager.getMachinePresenceView({ timeoutMs: 250 }).catch(() => ({ online: onlineSet, synced: false }));
@@ -190,7 +199,7 @@ async function emitMachinesAndCatalog(syncFlocks = false) {
       await Promise.all(
         targets.map(async (m) => {
           try {
-            const flockId = getMachineFlockDocId(activeWorkspace.id, m.id);
+            const flockId = L.getMachineFlockDocId(activeWorkspace.id, m.id);
             const handle = await manager.repo.openFlockDoc(flockId);
             await Promise.race([
               handle.syncOnce().catch(() => {}),
@@ -202,13 +211,13 @@ async function emitMachinesAndCatalog(syncFlocks = false) {
     }
 
     const machineIds = rawMachines.map((m) => m.id);
-    const mergedAgents = await listMergedAgentConfigs(manager.repo, activeWorkspace.id, machineIds).catch(() => []);
+    const mergedAgents = await L.listMergedAgentConfigs(manager.repo, activeWorkspace.id, machineIds).catch(() => []);
     const localProjects = [];
     for (const m of rawMachines) {
       try {
-        const handle = await manager.repo.openFlockDoc(getMachineFlockDocId(activeWorkspace.id, m.id));
-        const rows = readMachineFlockRowsFromFlock(handle.flock);
-        const locals = getMachineFlockLocalProjects(rows) ?? {};
+        const handle = await manager.repo.openFlockDoc(L.getMachineFlockDocId(activeWorkspace.id, m.id));
+        const rows = L.readMachineFlockRowsFromFlock(handle.flock);
+        const locals = L.getMachineFlockLocalProjects(rows) ?? {};
         for (const [key, proj] of Object.entries(locals)) {
           if (!proj || typeof proj !== "object") continue;
           const id = proj.id ?? proj.localProjectId ?? key;
@@ -224,9 +233,9 @@ async function emitMachinesAndCatalog(syncFlocks = false) {
     }
 
     // Roles catalog (best-effort)
-    if (loadWorkspaceAgentRoleCatalog) {
+    if (L.loadWorkspaceAgentRoleCatalog) {
       try {
-        const roles = await loadWorkspaceAgentRoleCatalog(manager.repo, activeWorkspace.id);
+        const roles = await L.loadWorkspaceAgentRoleCatalog(manager.repo, activeWorkspace.id);
         if (Array.isArray(roles)) {
           roleCache = roles.map((r) => ({
             id: r.id,
@@ -274,12 +283,22 @@ async function closeSessionEntry(sessionId) {
   try {
     entry.unsub?.();
   } catch {}
+  emit({ event: "closed", sessionId });
+  // Frees the document. A long session holds hundreds of megabytes. Without
+  // preserveStatus the package marks a running session idle, for everyone.
+  await manager?.cleanSessionDoc(sessionId, { preserveStatus: true }).catch((error) => {
+    logErr("closing session " + sessionId + ": " + (error?.message ?? String(error)));
+  });
 }
 
 async function closeWorkspace() {
   if (sessionsDebounce) {
     clearTimeout(sessionsDebounce);
     sessionsDebounce = null;
+  }
+  if (catalogDebounce) {
+    clearTimeout(catalogDebounce);
+    catalogDebounce = null;
   }
   if (flockSyncTimer) {
     clearInterval(flockSyncTimer);
@@ -301,7 +320,8 @@ async function closeWorkspace() {
   onlineSet = new Set();
   if (old) {
     try {
-      await old.cleanUp();
+      // preserveSessionStatus: a bridge that closes says nothing about a session that runs
+      await old.cleanUp({ preserveSessionStatus: true });
     } catch (error) {
       logErr("manager cleanUp error: " + (error?.message ?? String(error)));
     }
@@ -317,13 +337,29 @@ async function emitSessionTranscript(sessionId, limit, onlyIfNonEmpty = false) {
     const total = allTurns.length;
     const cap = Math.max(10, limit ?? 30);
     const start = Math.max(0, total - cap);
-    const turns = allTurns.slice(start);
-    const rawMeta = await manager.repo.getDocMeta(getSessionRoomId(sessionId)).catch(() => null);
-    const meta = rawMeta && !isLoroRepoDocDeleted(rawMeta) ? { ...rawMeta.meta, id: sessionId } : undefined;
+    // Only the turns that differ from what was sent go out whole: a turn can
+    // hold megabytes of tool output, and a reply that streams changes one.
+    const entry = openSessions.get(sessionId);
+    const sent = entry?.sent ?? new Map();
+    const held = new Map();
+    const ids = [];
+    const changed = [];
+    allTurns.slice(start).forEach((turn, index) => {
+      let id = String(turn?.id ?? turn?.turnId ?? start + index);
+      while (held.has(id)) id += "+";
+      const text = JSON.stringify(turn);
+      ids.push(id);
+      held.set(id, text);
+      if (sent.get(id) !== text) changed.push([id, turn]);
+    });
+    if (entry) entry.sent = held;
+    const rawMeta = await manager.repo.getDocMeta(L.getSessionRoomId(sessionId)).catch(() => null);
+    const meta = rawMeta && !L.isLoroRepoDocDeleted(rawMeta) ? { ...rawMeta.meta, id: sessionId } : undefined;
     emit({
       event: "transcript",
       sessionId,
-      turns,
+      ids,
+      changed,
       total,
       hasMore: start > 0,
       ...(meta ? { meta } : {}),
@@ -353,7 +389,7 @@ async function ensureOpenSession(sessionId, limit = 30) {
     if (oldest) await closeSessionEntry(oldest.sessionId);
   }
 
-  entry = { sessionId, doc: null, unsub: null, timer: null, limit, lastAccess: Date.now(), syncing: true };
+  entry = { sessionId, doc: null, unsub: null, timer: null, limit, lastAccess: Date.now(), syncing: true, sent: null };
   openSessions.set(sessionId, entry);
 
   // 1. Emit cached turns immediately ONLY if local SQLite already has them (or always if offline)
@@ -361,10 +397,10 @@ async function ensureOpenSession(sessionId, limit = 30) {
 
   // 2. Sync remote CRDT doc & attach live subscription (retry once on transient conflict)
   if (remoteAttached) {
-    const roomId = getSessionRoomId(sessionId);
+    const roomId = L.getSessionRoomId(sessionId);
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        await crNs.syncDocForRead(manager, roomId, "pocket-lody:open:" + sessionId, { retainLoadedDocs: true });
+        await L.syncDocForRead(manager, roomId, "pocket-lody:open:" + sessionId, { retainLoadedDocs: true });
         break;
       } catch (error) {
         const msg = error?.message ?? String(error);
@@ -380,9 +416,9 @@ async function ensureOpenSession(sessionId, limit = 30) {
 
   if (openSessions.get(sessionId) !== entry || !manager || closing) return;
 
-  const doc = await manager.getOrCreateSessionDoc(sessionId);
+  const doc = await manager.getOrCreateSessionDoc(sessionId, { skipAutoRead: true });
   entry.doc = doc;
-  const backend = createSessionBackend ? await createSessionBackend(doc, await doc.getMetaState()).catch(() => undefined) : undefined;
+  const backend = L.createSessionBackend ? await L.createSessionBackend(doc, await doc.getMetaState()).catch(() => undefined) : undefined;
   const onDocChange = () => {
     if (closing || openSessions.get(sessionId) !== entry) return;
     if (entry.timer) return;
@@ -394,7 +430,7 @@ async function ensureOpenSession(sessionId, limit = 30) {
     }, 150);
   };
   try {
-    entry.unsub = subscribeSessionChanges(doc, onDocChange, backend);
+    entry.unsub = L.subscribeSessionChanges(doc, onDocChange, backend);
   } catch {
     try {
       entry.unsub = doc.subscribeAll?.(onDocChange) ?? null;
@@ -423,17 +459,17 @@ async function openWorkspace(workspaceSelector, offlineBoot = false) {
   emit({ event: "sync", state: offlineBoot ? "cached" : "syncing", workspaceId: ws.id });
 
   let created;
-  created = await LoroDocumentManager.create(ws.id, auth.userId, logger, {
+  created = await L.LoroDocumentManager.create(ws.id, auth.userId, logger, {
     attachRemoteOnCreate: false,
     attachCloudEphemeralSinks: true,
-    streamsTokens: cliPortNs.createCloudStreamsTokenPort({
+    streamsTokens: L.createCloudStreamsTokenPort({
       token: auth.token,
       authBaseUrl,
       authSiteUrl,
       logger,
     }),
-    cloudBilling: cliPortNs.createCloudBillingPort({ token: auth.token }),
-    sessionHistoryFactory: crNs.createCommandSessionHistoryFactory(() => created, auth, ws.id),
+    cloudBilling: L.createCloudBillingPort({ token: auth.token }),
+    sessionHistoryFactory: L.createCommandSessionHistoryFactory(() => created, auth, ws.id),
   });
   manager = created;
 
@@ -446,9 +482,9 @@ async function openWorkspace(workspaceSelector, offlineBoot = false) {
   unsubDocs = manager.repo.observeDocs((event) => {
     if (closing || !manager) return;
     if (event.kind === "doc-metadata" || event.kind === "doc-existence-changed") {
-      if (isSessionDocRoomId(event.docId)) {
+      if (L.isSessionDocRoomId(event.docId)) {
         scheduleSessionsEmit(150);
-        const sid = getSessionIdFromRoomId(event.docId);
+        const sid = L.getSessionIdFromRoomId(event.docId);
         if (sid && openSessions.has(sid)) {
           const entry = openSessions.get(sid);
           if (entry && !entry.timer) {
@@ -458,21 +494,14 @@ async function openWorkspace(workspaceSelector, offlineBoot = false) {
             }, 200);
           }
         }
-      } else if (isMachineDocRoomId(event.docId)) {
-        void emitMachinesAndCatalog(false);
+      } else if (L.isMachineDocRoomId(event.docId)) {
+        scheduleCatalogEmit();
       }
     }
   });
 
   // 3. Subscribe to live ephemeral machine presence heartbeats
-  let presenceTimer = null;
-  unsubPresence = manager.subscribePresenceStates?.(() => {
-    if (closing || !manager || presenceTimer) return;
-    presenceTimer = setTimeout(() => {
-      presenceTimer = null;
-      void emitMachinesAndCatalog(false);
-    }, 400);
-  }) ?? null;
+  unsubPresence = manager.subscribePresenceStates?.(scheduleCatalogEmit) ?? null;
 
   const scheduleReconnect = () => {
     if (closing || manager !== created || reconnectTimer) return;
@@ -490,14 +519,14 @@ async function openWorkspace(workspaceSelector, offlineBoot = false) {
         await created.attachRemoteStreamsTransport();
         remoteAttached = true;
       }
-      await crNs.syncWorkspaceMetaForRead(created, "pocket-lody:init");
+      await L.syncWorkspaceMetaForRead(created, "pocket-lody:init");
       if (closing || manager !== created) return;
       await emitSessions();
       emit({ event: "sync", state: "live", workspaceId: ws.id });
       // Refresh workspaces list if we booted offline
       if (offlineBoot && auth) {
         offlineBoot = false;
-        void listWorkspacesForToken(auth.token)
+        void L.listWorkspacesForToken(auth.token)
           .then((found) => {
             if (Array.isArray(found) && found.length > 0) {
               workspaces = found;
@@ -509,7 +538,7 @@ async function openWorkspace(workspaceSelector, offlineBoot = false) {
       // Re-sync any already-open sessions once remote attaches
       for (const [sid, entry] of openSessions.entries()) {
         void crNs
-          .syncDocForRead(created, getSessionRoomId(sid), "pocket-lody:reconnect:" + sid, { retainLoadedDocs: true })
+          .syncDocForRead(created, L.getSessionRoomId(sid), "pocket-lody:reconnect:" + sid, { retainLoadedDocs: true })
           .then(() => emitSessionTranscript(sid, entry.limit))
           .catch(() => {});
       }
@@ -574,7 +603,7 @@ async function bootAuth(preferredWorkspace) {
   }
   let offlineBoot = false;
   try {
-    const found = await listWorkspacesForToken(auth.token);
+    const found = await L.listWorkspacesForToken(auth.token);
     workspaces = Array.isArray(found) ? found : [];
     writeCachedWorkspaces(workspaces);
   } catch (error) {
@@ -597,13 +626,20 @@ async function bootAuth(preferredWorkspace) {
       encrypted: w.encrypted,
     })),
   });
-  const wsId = await openWorkspace(preferredWorkspace, offlineBoot);
+  let wsId = await openWorkspace(preferredWorkspace, offlineBoot);
+  // An account's first workspace can be an empty one nobody uses.
+  if (!preferredWorkspace && !offlineBoot) {
+    for (const other of workspaces) {
+      if (!manager || (await L.listAliveSessionMetas(manager)).length > 0) break;
+      if (other.id !== wsId && other.contentMode !== "e2ee") wsId = await openWorkspace(other.id);
+    }
+  }
   if (offlineBoot) emit({ event: "sync", state: "cached", workspaceId: wsId });
   return { signedIn: true, workspaceId: wsId, offlineBoot };
 }
 
 // ---------------------------------------------------------------------------
-// Device Sign-In Flow (in-process using AuthClient!)
+// Device Sign-In Flow (in-process using L.AuthClient!)
 // ---------------------------------------------------------------------------
 let signinAbort = null;
 
@@ -615,7 +651,7 @@ async function startDeviceSignin(machineName) {
   const controller = new AbortController();
   signinAbort = controller;
 
-  const client = new AuthClient(logger);
+  const client = new L.AuthClient(logger);
   const res = await client.betterAuthClient.device.code({ client_id: "lody-cli" });
   if (res.error || !res.data?.device_code) {
     throw new Error(res.error?.error_description || res.error?.message || "Failed to request sign-in code from Lody.");
@@ -690,20 +726,22 @@ async function handleRequest(method, params = {}) {
 
     case "refresh":
       if (manager) {
-        await crNs.syncWorkspaceMetaForRead(manager, "pocket-lody:refresh").catch(() => {});
+        await L.syncWorkspaceMetaForRead(manager, "pocket-lody:refresh").catch(() => {});
         await emitSessions();
         await emitMachinesAndCatalog(true);
       }
       return { ok: true };
 
     case "openSession":
+      // whole: the bridge holds none of its turns
+      if (params.whole && openSessions.has(params.sessionId)) openSessions.get(params.sessionId).sent = null;
       await ensureOpenSession(params.sessionId, params.limit ?? 30);
       return { ok: true };
 
     case "send": {
       if (!manager || !activeWorkspace || !auth) throw new Error("Not connected to a workspace.");
       const orchestration = params.steer ? { steerActiveTurn: true } : undefined;
-      const result = await sessNs.sendSessionChatResult(
+      const result = await L.sendSessionChatResult(
         auth,
         activeWorkspace,
         manager,
@@ -732,14 +770,14 @@ async function handleRequest(method, params = {}) {
         ...(params.worktree ? { worktree: true } : {}),
         ...(params.title ? { title: params.title } : {}),
       };
-      const result = await sessNs.createSessionResult(auth, activeWorkspace, manager, params.text, opts, {});
+      const result = await L.createSessionResult(auth, activeWorkspace, manager, params.text, opts, {});
       scheduleSessionsEmit(100);
       return { ok: true, sessionId: result?.sessionId };
     }
 
     case "cancel": {
       if (!manager || !activeWorkspace || !auth) throw new Error("Not connected to a workspace.");
-      await sessNs.cancelSessionTurn({
+      await L.cancelSessionTurn({
         auth,
         workspaceId: activeWorkspace.id,
         manager,
@@ -770,7 +808,7 @@ async function handleRequest(method, params = {}) {
         applied = await doc.respondPermission(params.requestId, outcome);
       }
       await manager.repo.flush?.().catch(() => {});
-      await manager.waitUntilDocSynced?.(getSessionRoomId(params.sessionId), { timeoutMs: 8000 }).catch(() => {});
+      await manager.waitUntilDocSynced?.(L.getSessionRoomId(params.sessionId), { timeoutMs: 8000 }).catch(() => {});
       if (openSessions.has(params.sessionId)) {
         void emitSessionTranscript(params.sessionId, openSessions.get(params.sessionId).limit);
       }
@@ -780,11 +818,11 @@ async function handleRequest(method, params = {}) {
 
     case "archive": {
       if (!manager || !activeWorkspace || !auth) throw new Error("Not connected to a workspace.");
-      await sessNs.runSessionOperationWithSyncedMetadata(
+      await L.runSessionOperationWithSyncedMetadata(
         manager,
         params.sessionId,
         params.archived ? "archive" : "restore",
-        (targetId) => sessNs.assertSessionManagementAccess({ auth, workspace: activeWorkspace, manager, sessionId: targetId })
+        (targetId) => L.assertSessionManagementAccess({ auth, workspace: activeWorkspace, manager, sessionId: targetId })
       );
       scheduleSessionsEmit(100);
       return { ok: true };
@@ -792,12 +830,12 @@ async function handleRequest(method, params = {}) {
 
     case "rename": {
       if (!manager || !activeWorkspace || !auth) throw new Error("Not connected to a workspace.");
-      await sessNs.assertSessionManagementAccess({ auth, workspace: activeWorkspace, manager, sessionId: params.sessionId });
-      await manager.repo.upsertDocMeta(getSessionRoomId(params.sessionId), {
+      await L.assertSessionManagementAccess({ auth, workspace: activeWorkspace, manager, sessionId: params.sessionId });
+      await manager.repo.upsertDocMeta(L.getSessionRoomId(params.sessionId), {
         title: params.title,
         titleSource: "user",
       });
-      await crNs.ensureWorkspaceMetaSynced(manager, "pocket-lody:rename:" + params.sessionId);
+      await L.ensureWorkspaceMetaSynced(manager, "pocket-lody:rename:" + params.sessionId);
       scheduleSessionsEmit(100);
       return { ok: true };
     }
@@ -823,8 +861,8 @@ async function handleRequest(method, params = {}) {
         signinAbort = null;
       }
       await closeWorkspace();
-      if (params.clearCredentials && getCredentialsFilePath) {
-        try { rmSync(getCredentialsFilePath(), { force: true }); } catch {}
+      if (params.clearCredentials && L.getCredentialsFilePath) {
+        try { rmSync(L.getCredentialsFilePath(), { force: true }); } catch {}
       }
       auth = null;
       workspaces = [];
@@ -834,7 +872,7 @@ async function handleRequest(method, params = {}) {
     case "shutdown":
       closing = true;
       await closeWorkspace();
-      await closeLoginShellApplicationLegacy?.().catch(() => {});
+      await L.closeLoginShellApplicationLegacy?.().catch(() => {});
       setTimeout(() => process.exit(0), 50);
       return { ok: true };
 
@@ -863,7 +901,7 @@ rl.on("line", (line) => {
 rl.on("close", () => {
   closing = true;
   void closeWorkspace().finally(() => {
-    void closeLoginShellApplicationLegacy?.().catch(() => {}).finally(() => process.exit(0));
+    void L.closeLoginShellApplicationLegacy?.().catch(() => {}).finally(() => process.exit(0));
   });
 });
 

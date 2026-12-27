@@ -5,7 +5,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { Item } from "../protocol.ts";
+import type { Item } from "./protocol.ts";
 import type { BackendChange, LodyBackend } from "./backend.ts";
 import { createCliBackend, type CliConfig } from "./cli.ts";
 import { locateCli } from "./provider.ts";
