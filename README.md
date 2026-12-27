@@ -14,10 +14,12 @@ On a computer, once:
 
 ```sh
 npx pocket-hub daemon start
+npx pocket-hub pair                                                  # the device's code, once
 npx pocket-hub service install github:pocket-nexus/pocket-lody/service
+npx pocket-hub applet install github:pocket-nexus/pocket-lody
 ```
 
-[Pocket Hub](https://github.com/pocket-nexus/pocket-hub) then runs in the background, pairs devices, and keeps this service up beside it. The service follows the workspace with the runtime of the `lody` package, which Hub installs with it: neither Node nor the Lody app has to be there. Where the computer is signed in to Lody, that sign-in is used; where it is not, the applet shows a code and a QR code to sign in with. Install the applet on a paired device and open it.
+[Pocket Hub](https://github.com/pocket-nexus/pocket-hub) then runs in the background, pairs devices, and keeps this service up beside it. The service follows the workspace with the runtime of the `lody` package, which Hub installs with it: neither Node nor the Lody app has to be there. Where the computer is signed in to Lody, that sign-in is used; where it is not, the applet shows a code and a QR code to sign in with. Hub compiles the applet from this repository for the devices it is paired with; it is then on the device's Hub page, to install and open.
 
 ## Themes
 
