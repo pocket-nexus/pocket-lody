@@ -295,7 +295,8 @@ describe("the CLI driver", () => {
     await until(() => row("one"), "the list");
     const archiving = backend!.archive("one", true);
     await until(async () => (await row("one"))?.archived === true, "the row to move at once", 300);
-    expect(called("session archive")).toHaveLength(1);
+    // The row moves before the command has started, so its call is awaited.
+    await until(() => called("session archive").length === 1, "the command");
     expect(await archiving).toEqual({ ok: true });
     expect((await row("one"))!.archived).toBe(true);
 
