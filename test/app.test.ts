@@ -11,7 +11,7 @@ import { bootSim, buildGuest, fixtureServices, ROOT, systemFont, type Guest, typ
 
 const SHOTS = process.env.POCKET_LODY_SHOTS;
 let guest: Guest;
-const open: { close(): void }[] = [];
+const open: Awaited<ReturnType<typeof fixtureServices>>[] = [];
 
 beforeAll(async () => {
   [guest] = await Promise.all([buildGuest(), systemFont()]);
@@ -68,6 +68,20 @@ describe("a 640 x 360 touch surface with a pad (a window on a handheld)", () => 
     shot(sim, "split-after-turn");
     expect(sim.texts()).toContain("Send");
     expect(sim.texts().some((line) => line.startsWith("Worked for"))).toBe(true);
+  });
+
+  test("a row of the list says what its session has become", async () => {
+    const sim = await boot([640, 360]);
+    const { backend } = open.at(-1)!;
+    // the list has room for the title's first words
+    expect(has(sim, "CI: flaky")).toBe(true);
+    const row = (await backend.snapshot()).sessions.find((session) => session.title === SESSION)!;
+    // renamed where it is: the row is the same row, and only what it says is new
+    await backend.rename!(row.id, "CI: the locale test");
+    await sim.run(60);
+    shot(sim, "split-renamed");
+    expect(has(sim, "CI: the locale test")).toBe(true);
+    expect(has(sim, "CI: flaky")).toBe(false);
   });
 
   test("a session dragged from the list onto the composer becomes a mention", async () => {

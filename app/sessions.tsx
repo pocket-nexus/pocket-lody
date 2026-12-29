@@ -73,25 +73,26 @@ export function SessionList(props: { app: AppState; commands: Accessor<Command[]
         </Match>
         <Match when={true}>
           <Feed grow={1} each={rows()} by={(row) => row.key} estimate={ui.metric().rowPad * 2 + 32} name="sessions">
-            {(row) => (
-              <Show when={"session" in row() ? (row() as { session: SessionRow }).session : null} fallback={<Section title={(row() as { section: string }).section} trailing={String((row() as { count: number }).count)} />} keyed>
-                {(session) => (
-                  <Row
-                    title={session.title || "Untitled session"}
-                    detail={sessionDetail(session)}
-                    trailing={age(session.updatedAt, app.now())}
-                    leading={<StatusDot tone={session.unread && session.state === "idle" ? "accent" : STATE_TONE[session.state]} pulse={session.state === "running" || session.state === "starting"} />}
-                    selected={app.selected() === session.id}
-                    strong={session.unread === true || session.state !== "idle"}
-                    dim={session.state === "idle" && !session.unread}
-                    onPress={() => app.select(session.id)}
-                    onFocus={(focused) => focused && app.setFocusedRow(session.id)}
-                    ref={(instance) => onCleanup(ui.transfer.source(() => instance, () => ({ type: "session", id: session.id, label: `@${session.title || "Untitled session"}` })))}
-                    name={`session.${session.id}`}
-                  />
-                )}
-              </Show>
-            )}
+            {(row) => {
+              // A row's content is made once and lives as long as its key: what a session becomes is read through `row`, not made again.
+              if ("section" in row()) return <Section title={(row() as { section: string }).section} trailing={String((row() as { count: number }).count)} />;
+              const session = () => (row() as { session: SessionRow }).session;
+              return (
+                <Row
+                  title={session().title || "Untitled session"}
+                  detail={sessionDetail(session())}
+                  trailing={age(session().updatedAt, app.now())}
+                  leading={<StatusDot tone={session().unread && session().state === "idle" ? "accent" : STATE_TONE[session().state]} pulse={session().state === "running" || session().state === "starting"} />}
+                  selected={app.selected() === session().id}
+                  strong={session().unread === true || session().state !== "idle"}
+                  dim={session().state === "idle" && !session().unread}
+                  onPress={() => app.select(session().id)}
+                  onFocus={(focused) => focused && app.setFocusedRow(session().id)}
+                  ref={(instance) => onCleanup(ui.transfer.source(() => instance, () => ({ type: "session", id: session().id, label: `@${session().title || "Untitled session"}` })))}
+                  name={`session.${session().id}`}
+                />
+              );
+            }}
           </Feed>
         </Match>
       </Switch>
